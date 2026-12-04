@@ -47,7 +47,7 @@ tactus::Detector det(cfg);                   // once, at startup
 // in the audio callback, every block:
 tactus::Event events[16];
 size_t n = det.process(left, right, frames, events, 16);
-for (size_t i = 0; i < n; ++i) { /* events[i].kind, .time, .strength, .level, .bands ... */ }
+for (size_t i = 0; i < n; ++i) { /* events[i].kind, .time, .hits, .strength, .level, .centre ... */ }
 float pulse = 1.0f - static_cast<float>(det.state().phase);   // a held value
 ```
 
@@ -72,10 +72,10 @@ microphone permission the first time. It says so if the input is silent,
 and refuses if no audio system answers.
 
 ```json
-{"t":140.4793,"kind":"beat+onset","bpm":127.46,"beat":3,"strength":0.848,"bands":"low+mid+high","conf":1.000,"level":[-2.5,-7.1,-9.9]}
-{"t":140.8493,"kind":"onset","bpm":126.88,"beat":-1,"strength":0.023,"bands":"high","conf":1.000,"level":[-13.0,-23.2,-32.4]}
-{"t":140.0000,"kind":"state","bpm":127.48,"phase":0.993,"beat":1,"conf":1.000,"locked":true,"env":[0.803,0.716,0.341],"flux":[0.000,0.031,0.338]}
-{"t":310.0208,"kind":"beat","bpm":124.98,"beat":3,"strength":0.000,"bands":"","conf":0.976,"level":[-60.0,-60.0,-60.0]}
+{"t":201.4293,"kind":"beat+onset","bpm":126.45,"beat":3,"strength":0.844,"bands":"low+mid+high","conf":0.992,"level":[-3.0,-6.0,-9.8],"hits":"kick+clap+snare","centre":88,"decay":[0.0,10.0,6.5]}
+{"t":200.2293,"kind":"onset","bpm":125.47,"beat":-1,"strength":0.801,"bands":"mid+high","conf":1.000,"level":[-11.6,-15.7,-1.0],"hits":"ohat","centre":7430,"decay":[4.5,0.0,0.0]}
+{"t":200.0000,"kind":"state","bpm":125.80,"phase":0.971,"beat":3,"conf":0.984,"locked":false,"env":[0.312,0.509,0.282],"flux":[0.447,1.126,1.019]}
+{"t":310.0208,"kind":"beat","bpm":124.98,"beat":3,"strength":0.000,"bands":"","conf":0.976,"level":[-60.0,-60.0,-60.0],"hits":"","centre":0,"decay":[0.0,0.0,0.0]}
 ```
 
 | field | meaning |
@@ -85,6 +85,9 @@ and refuses if no audio system answers.
 | `beat` | position in the bar, 0-3. Which one is "1" is not known yet (plan: the network) |
 | `strength` | 0-1, how sudden the hit was against the band's biggest rise of the last minute |
 | `level` | low, mid, high: how LOUD each band got over the hit's first 40 ms, in dB against that band's loudest (0 = as loud as the loudest kicks, −6 = half as loud; −60 for a bare beat). What tells a kick from the bassline: strength cannot (plan.md, Decided) |
+| `hits` | what the hit was, by name -- the kit only: `kick`, `clap`, `snare`, `hat`, `ohat` (open hat), `perc` (rims, toms, shakers, glitches), joined by `+`; `""` for anything else (the bassline, a stab) and for a bare beat. Clap and snare come together: the physics cannot tell them apart. Named from the physics of each hit for now, rough on purpose (plan.md, "Hit names") |
+| `centre` | where the hit sits in frequency, Hz: the centre of the power that arrived in the bands it fired in (a kick ~75, a clap ~450, a hat ~5000) |
+| `decay` | low, mid, high: how far each band fell, dB, from the hit's peak to the end of its 40 ms hold -- a click falls far, an open hat hardly at all |
 | `bands` | where it hit: `low` (kick, bass), `mid` (clap, snare, rim), `high` (hats) |
 | `conf` | the beat tracker's confidence. Beats under 0.25 are not released |
 | `phase` | 0-1 through the current beat, 0 on it. Use it for anything held |

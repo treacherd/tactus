@@ -539,3 +539,42 @@ first):
 - **Kicks 25-60 ms off the beat** come out as onsets of their own, not
   beat+onset (379 low onsets on test_104, 112 strong). scenelab counts a
   kick either way; the fusion's tolerance is for the desk test.
+
+## Hit names (2026-12-04)
+
+**The user's names, for the kit only:** kick, clap, snare (often together),
+hat, open hat, and perc -- every other percussive hit, rims to glitches, "a
+glitch can mangle via its frequency profile". Anything not the kit (the
+bassline, stabs, chords) gets no name. `Event::hits` carries them as bits,
+as one hit can be several (a clap on a kick); `Event::centre` (Hz) and
+`Event::decay` (dB per band) are measured with them.
+
+**Physics names them for now** (`Impl::name`, tactus.cpp), until the
+trained classifier (Phases, 6) fills the same names. What each hit carries
+for it, all from the frames already computed, nothing added to the latency:
+level per band against its loudest; how far each band falls in the hold;
+where in each band the rise sits; and how noise-like the rise is (its
+spectral flatness: every bin rising for a clap or a hat, a few for a tone).
+
+| name | rule |
+|---|---|
+| kick | a low hit within `kick_db` (−6) of the loudest, with a broadband attack (a bass note's rises as a tone) -- or within 3 dB, whatever its attack |
+| clap + snare | together, as physics cannot split them: a BRIGHT hit (rising at 2 kHz or above) prominent in the mids and highs that does not vanish like a click; or a prominent noise hit that rings on (the high band falls under 4 dB) |
+| hat / open hat | a hit louder in the highs than the mids (unless a kick owns the mids): an open hat falls under 4 dB in the hold, a closed one 4-25 (more is a kick's click) |
+| perc | what is left that is percussive: mid or high, not a pure tone, falling fast, not faint |
+
+**Scored** (`bench/names.py`, on the bench's labelled kit): kick, rim,
+snare, clap on a kick, open hat 100% right; closed hats 97%, a hat on a kick
+96%; a hat struck with a rim 0% (8 hits, named perc only). On test_104 (no
+labels): in the grooves kicks on 65/63/37/14% of tactus's beats 0-3, claps
+on 92% and 87% of beats 1 and 3 and 3% of 0 and 2 -- a backbeat; open hats
+on nearly every offbeat. Beat scores unchanged.
+
+**How it was fitted, and so where it will be wrong.** The bench's clap is
+long and alone; test_104's is short and bright, and the "bright" half of
+the clap rule was fitted on test_104's alternate beats. Two sources, one of
+them synthetic: expect other producers' kits to misname, the user to judge
+by eye (scenelab's HITS and timeline lanes), and the classifier to do it
+properly. Known: 16th hats in a dense mix read as open (the high band never
+falls far in 30 ms); test_104's breakdown names 85 claps a minute -- unheard
+whether a clap carries on there.

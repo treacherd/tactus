@@ -69,6 +69,7 @@ int main() {
   // judge from bar 4 on: the first bars are the tracker finding the tempo
   int kicked = 0, kicked_right = 0, empty = 0, empty_right = 0, hats = 0, hats_right = 0;
   float kick_low_min = 0, hat_low_max = -60;  // Event::level, the low band's
+  int kicks_named = 0, hats_named = 0;         // Event::hits
   double worst = 0;
   const bool verbose = std::getenv("TACTUS_VERBOSE") != nullptr;
   for (const tactus::Event& e : events) {
@@ -92,10 +93,12 @@ int main() {
         ++kicked;
         kicked_right += on_beat && e.kind == tactus::Kind::BeatOnset && (e.bands & tactus::Low);
         if (e.kind == tactus::Kind::BeatOnset) kick_low_min = std::min(kick_low_min, e.level[0]);
+        kicks_named += on_beat && (e.hits & tactus::Kick);
       }
     } else if (on_half) {
       ++hats;
       hats_right += (e.bands & tactus::High) != 0;
+      hats_named += (e.hits & (tactus::Hat | tactus::OpenHat)) && !(e.hits & tactus::Kick);
       // after the breakdown the kick's tail still rings under the hat
       if (!in_break) hat_low_max = std::max(hat_low_max, e.level[0]);
     }
@@ -115,5 +118,9 @@ int main() {
   std::printf("low level: kicks %.1f dB at the quietest, offbeat hats %.1f dB at the loudest\n", kick_low_min, hat_low_max);
   check(kick_low_min > -3, "every kick's low level within 3 dB of the loudest");
   check(hat_low_max < kick_low_min - 10, "an offbeat hat's low level well under the kicks'");
+  std::printf("names: %d/%d kicks named kick, %d/%d offbeat hats named a hat\n", kicks_named, expected_kicked,
+              hats_named, expected_hats);
+  check(kicks_named >= expected_kicked - 2, "a kick is named kick");
+  check(hats_named >= expected_hats - 4, "an offbeat hat is named a hat, and not a kick");
   return failures ? 1 : 0;
 }

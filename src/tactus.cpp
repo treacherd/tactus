@@ -7,6 +7,8 @@
 #include "ring.hpp"
 
 #include <algorithm>
+#include <array>
+#include <string>
 
 namespace tactus {
 
@@ -52,12 +54,34 @@ const char* bands_name(uint8_t bands) {
   return names[bands & 7];
 }
 
+const char* hits_name(uint8_t hits) {
+  static const std::array<std::string, 64> names = [] {
+    const char* one[6] = {"kick", "clap", "snare", "hat", "ohat", "perc"};
+    std::array<std::string, 64> t;
+    for (int h = 0; h < 64; ++h)
+      for (int i = 0; i < 6; ++i)
+        if (h & (1 << i)) t[h] += (t[h].empty() ? "" : "+") + std::string(one[i]);
+    return t;
+  }();
+  return names[hits & 63].c_str();
+}
+
+// an onset while it is held: the event, and what its name is read from
+struct Held {
+  Event e;
+  float strength[3] = {0, 0, 0};  // per band
+  float centre[3] = {0, 0, 0};    // Hz, where in each band it rose
+  float flat[3] = {0, 0, 0};      // how noise-like its rise was, per band
+  float peak_db[3] = {-120, -120, -120}, end_db[3] = {-120, -120, -120};
+};
+
 struct Detector::Impl {
   Config cfg;
   Frontend frontend;
   Pll pll;
   State state;
-  Ring<Event, 64> beats, onsets;  // held back until released
+  Ring<Event, 64> beats;  // held back until released
+  Ring<Held, 64> onsets;
   PllBeat ticked[8];
   size_t dropped = 0;
   double horizon = -1e300;        // everything at or before it may go out
@@ -68,8 +92,66 @@ struct Detector::Impl {
 
   explicit Impl(const Config& c) : cfg(c), frontend(c.sample_rate, pick_from(c)), pll(pll_from(c)) {}
 
-  void hold(Ring<Event, 64>& ring, const Event& e) {
+  template <class T>
+  void hold(Ring<T, 64>& ring, const T& e) {
     if (!ring.push_back(e)) ++dropped;
+  }
+
+  // The names, from the physics of the hit: a stand-in, rough on purpose
+  // (the user: "it doesn't need to be exact"), until a trained classifier
+  // fills the same names (plan.md, phase 6). Read on the bench's labelled
+  // kit (bench/synth.py) and test_104, 2026-12-04 -- plan.md, "Hit names":
+  // - KICK: a low hit within kick_db of the band's loudest, with an attack
+  //   that rose as noise across the mids (a bass note's rises as a tone) --
+  //   or one right up at the loudest (within 3 dB), whatever its attack.
+  // - CLAP and SNARE, together (physics cannot tell them apart; they are
+  //   often layered anyway): a BRIGHT hit (rising around 2 kHz or above)
+  //   prominent in the mids and the highs, that does not vanish like a
+  //   click -- test_104's backbeat, on 92% and 87% of alternate beats and
+  //   3% of the others; or a prominent mid hit that rose as NOISE and goes
+  //   on ringing (the bench's long clap and snare). A kick's click is noise
+  //   too, but gone at once.
+  // - HAT and OPEN HAT: a hit in the highs, louder there than in the mids
+  //   (unless a kick owns the mids); an open hat rings through the hold, a
+  //   closed one falls 4-25 dB (more than that is a click). Not asked to
+  //   rise as noise: a closed hat landing in an open one's ring rises in
+  //   only some bins, and tones up there are rare.
+  // - PERC: what is left that is percussive: a mid or high hit, not a pure
+  //   tone, falling fast, and not faint. Stabs and chords are tonal and
+  //   ring, the bassline is low: they get no name.
+  uint8_t name(const Held& h) const {
+    const Event& e = h.e;
+    const float* lv = e.level;
+    const float* fl = h.flat;
+    const float dec_mid = std::max(0.0f, h.peak_db[1] - h.end_db[1]);
+    const float dec_high = std::max(0.0f, h.peak_db[2] - h.end_db[2]);
+    uint8_t hits = 0;
+    if ((e.bands & Low) && lv[0] >= cfg.kick_db && (fl[1] >= 0.5f || lv[0] >= -3.0f)) hits |= Kick;
+    const bool kick = hits & Kick;
+    const bool bright = h.centre[1] >= 2000.0f && lv[1] >= -8.0f && lv[2] >= -11.0f && dec_high <= 8.0f;
+    const bool ringing_noise = fl[1] >= 0.8f && lv[1] >= -12.0f && dec_high <= 4.0f;
+    if ((e.bands & Mid) && (bright || ringing_noise)) hits |= Clap | Snare;
+    const bool clapsnare = hits & Clap;
+    if ((e.bands & High) && !clapsnare && (kick || lv[2] >= lv[1] + 6.0f)) {
+      if (dec_high < 4.0f && !kick)
+        hits |= OpenHat;
+      else if (dec_high >= 4.0f && dec_high <= 25.0f)
+        hits |= Hat;
+    }
+    if (!hits && (e.bands & (Mid | High)) && fl[1] >= 0.3f && (dec_mid >= 3.0f || dec_high >= 4.0f) &&
+        std::max(lv[1], lv[2]) >= -25.0f)
+      hits |= Perc;
+    return hits;
+  }
+
+  // an onset leaving the hold: its decay and its names
+  Event finish(const Held& h) const {
+    Event e = h.e;
+    for (int b = 0; b < 3; ++b) {
+      e.decay[b] = std::max(0.0f, h.peak_db[b] - h.end_db[b]);
+    }
+    e.hits = name(h);
+    return e;
   }
 
   void on_frame() {
@@ -86,28 +168,48 @@ struct Detector::Impl {
           if (cfg.pll_bands & (1u << b)) s = std::max(s, o.strength[b]);
         if (s >= cfg.min_steer) pll.update(o.time, s);
       }
-      if (!onsets.empty() && o.time - onsets.back().time <= kMerge) {
-        Event& last = onsets.back();
-        last.bands |= o.bands;
-        last.strength = std::max(last.strength, o.max_strength());
+      if (!onsets.empty() && o.time - onsets.back().e.time <= kMerge) {
+        Held& last = onsets.back();
+        if (o.max_strength() > last.e.strength) last.e.centre = o.whole;
+        last.e.bands |= o.bands;
+        last.e.strength = std::max(last.e.strength, o.max_strength());
+        for (int b = 0; b < 3; ++b) {
+          if (o.strength[b] > last.strength[b]) {
+            last.strength[b] = o.strength[b];
+            last.centre[b] = o.centre[b];
+            last.flat[b] = o.flat[b];
+          }
+          last.peak_db[b] = std::max(last.peak_db[b], o.db[b]);
+        }
       } else {
-        Event e;
-        e.kind = Kind::Onset;
-        e.time = o.time;
-        e.bpm = pll.bpm();
-        e.strength = o.max_strength();
-        e.bands = o.bands;
-        e.confidence = static_cast<float>(pll.confidence());
-        hold(onsets, e);
+        Held h;
+        h.e.kind = Kind::Onset;
+        h.e.time = o.time;
+        h.e.bpm = pll.bpm();
+        h.e.strength = o.max_strength();
+        h.e.bands = o.bands;
+        h.e.confidence = static_cast<float>(pll.confidence());
+        h.e.centre = o.whole;
+        for (int b = 0; b < 3; ++b) {
+          h.strength[b] = o.strength[b];
+          h.centre[b] = o.centre[b];
+          h.flat[b] = o.flat[b];
+          h.peak_db[b] = h.end_db[b] = o.db[b];
+        }
+        hold(onsets, h);
       }
     }
 
     // each held onset takes the loudest each band got over its first
     // `delay` -- the time it is held anyway, so measuring costs no latency
     for (size_t i = 0; i < onsets.size(); ++i) {
-      Event& e = onsets.at(i);
-      if (f.time > e.time + cfg.delay) continue;
-      for (int b = 0; b < 3; ++b) e.level[b] = std::max(e.level[b], f.level[b]);
+      Held& h = onsets.at(i);
+      if (f.time > h.e.time + cfg.delay) continue;
+      for (int b = 0; b < 3; ++b) {
+        h.e.level[b] = std::max(h.e.level[b], f.level[b]);
+        h.peak_db[b] = std::max(h.peak_db[b], f.db[b]);
+        h.end_db[b] = f.db[b];
+      }
     }
 
     const int n = pll.tick(f.time, ticked, 8);
@@ -148,9 +250,9 @@ struct Detector::Impl {
   void release() {
     while (out_n < out_max && (!beats.empty() || !onsets.empty())) {
       // an onset clear of any beat goes out alone
-      if (!onsets.empty() && (beats.empty() || onsets.front().time < beats.front().time - cfg.tolerance)) {
-        if (onsets.front().time > horizon) return;
-        out[out_n++] = onsets.front();
+      if (!onsets.empty() && (beats.empty() || onsets.front().e.time < beats.front().time - cfg.tolerance)) {
+        if (onsets.front().e.time > horizon) return;
+        out[out_n++] = finish(onsets.front());
         onsets.pop_front();
         continue;
       }
@@ -160,14 +262,17 @@ struct Detector::Impl {
       beats.pop_front();
       bool claimed = false;
       float strongest = -1;
-      while (!onsets.empty() && onsets.front().time <= beat.time + cfg.tolerance) {
-        const Event& o = onsets.front();
+      while (!onsets.empty() && onsets.front().e.time <= beat.time + cfg.tolerance) {
+        const Event o = finish(onsets.front());
         if (o.strength > strongest) {
           strongest = o.strength;
           beat.time = o.time;  // the hit's time, not the grid's
+          beat.centre = o.centre;
+          for (int b = 0; b < 3; ++b) beat.decay[b] = o.decay[b];
         }
         beat.strength = std::max(beat.strength, o.strength);
         for (int b = 0; b < 3; ++b) beat.level[b] = std::max(beat.level[b], o.level[b]);
+        beat.hits |= o.hits;
         beat.bands |= o.bands;
         claimed = true;
         onsets.pop_front();

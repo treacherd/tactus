@@ -35,6 +35,16 @@ struct Onset {
   uint8_t bands = 0;            // Band bits, tactus.hpp
   float strength[3] = {0, 0, 0};  // per band, 0..1: its rise in level against
                                   // the band's biggest of the last minute
+  // what the onset's own frame (the candidate) heard, per band: its level,
+  // dBFS, and where in the band it rose, Hz (the rise's centre of mass)
+  float db[3] = {-120, -120, -120};
+  float centre[3] = {0, 0, 0};
+  // how noise-like the rise was, per band, 0..1: the rise's spectral
+  // flatness -- near 1 when every bin rose (a clap, a hat), near 0 when a
+  // few did (a tone, a stab's harmonics)
+  float flat[3] = {0, 0, 0};
+  float whole = 0;  // where the POWER arrived in the bands that fired, Hz:
+                    // its centre on a log scale, each octave weighted alike
   float max_strength() const;
 };
 
@@ -43,6 +53,7 @@ struct Frame {
   float flux[3] = {0, 0, 0};
   float envelope[3] = {0, 0, 0};
   float level[3] = {-60, -60, -60};  // dB against the band's loudest, <= 0
+  float db[3] = {-120, -120, -120};  // dBFS, this frame's, no envelope
 };
 
 class Frontend {
@@ -72,7 +83,7 @@ class Frontend {
   std::vector<float> incoming_;  // samples since the last frame: hop_ of room
   size_t filled_ = 0;
   std::vector<std::complex<float>> fft_;
-  std::vector<float> mag_, log_mag_, prev_log_mag_;
+  std::vector<float> mag_, prev_mag_, log_mag_, prev_log_mag_;
   int band_lo_[3], band_hi_[3];  // bins [lo, hi)
   float mag_scale_;
 
@@ -95,7 +106,10 @@ class Frontend {
     double last_onset = -1e9;
     float envelope = 0;
     float loudest = 0;  // the envelope's highest, falling by level_fall a minute
+    float centre_prev = 0;  // Hz, where the last frame rose
+    float flat_prev = 0;    // how noise-like its rise was
   } band_[3];
+  double whole_w_prev_[3] = {0, 0, 0}, whole_lf_prev_[3] = {0, 0, 0};  // the last frame's power rise, per band
 };
 
 // in place, size a power of two

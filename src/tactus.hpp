@@ -31,6 +31,15 @@ const char* kind_name(Kind k);  // "beat", "onset", "beat+onset"
 enum Band : uint8_t { Low = 1, Mid = 2, High = 4 };
 const char* bands_name(uint8_t bands);  // "low+high", "" for none
 
+// What a hit was, by name: the user's six (2026-12-04). Bits, as one hit can
+// be several -- a clap and a snare are often layered, a hat often lands on a
+// kick. Perc is every other percussive hit: rims, toms, shakers, glitches.
+// A hit with none (0) is something else: the bassline, a stab, a chord.
+// Named by the physics of the hit for now (Detector, "names"); a trained
+// classifier is to fill the same names later (plan.md, phase 6).
+enum Hit : uint8_t { Kick = 1, Clap = 2, Snare = 4, Hat = 8, OpenHat = 16, Perc = 32 };
+const char* hits_name(uint8_t hits);  // "kick+hat", "" for none
+
 struct Event {
   Kind kind = Kind::Beat;
   double time = 0;       // s from the stream's first sample: the grid's for a
@@ -45,11 +54,21 @@ struct Event {
   // loudest kicks, -6 half as loud; -60 for a bare beat. Strength says how
   // sudden a hit was against the last minute's; level says how loud it was
   // against the track. A kick is near 0 in the low band, the bassline
-  // between kicks far below (median -22 dB on test_104), where strength
+  // between kicks far below (a median 30 dB down on test_104), where strength
   // cannot tell them apart: in a breakdown the bass's rises become the
   // biggest of the minute, and with sidechain compression the bass swells
   // back between the kicks. The user's call, 2026-12-04
   float level[3] = {-60, -60, -60};
+  uint8_t hits = 0;      // Hit bits: what it was, by name; 0 for a bare beat
+  // where the hit sits in frequency, Hz: the centre of the power that
+  // arrived in the bands it fired in, on a log scale, each octave weighted
+  // alike -- on the bench a kick ~85, a snare ~200, a rim ~570, a hat
+  // ~10000. One number for a glitch to mangle a picture by. 0 for a bare
+  // beat
+  float centre = 0;
+  // how far each band fell, dB, from the hit's peak to the end of its hold:
+  // a click falls far, a ringing or open hit hardly at all
+  float decay[3] = {0, 0, 0};
 };
 
 struct State {
@@ -94,6 +113,9 @@ struct Config {
   // the yardstick of Event::level: each band's loudest, falling this many dB
   // a minute -- slow, as the loudest kicks of a track hardly change
   float level_fall = 3.0f;
+
+  // names: a kick is a low hit within kick_db of the loudest
+  float kick_db = -6.0f;
 };
 
 class Detector {

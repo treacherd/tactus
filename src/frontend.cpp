@@ -41,6 +41,7 @@ Frontend::Frontend(double sample_rate, const OnsetPick& pick) : rate_(sample_rat
   log_mag_.assign(window_ / 2 + 1, 0.0f);
   prev_log_mag_ = log_mag_;
   mag_ = log_mag_;
+  prev_mag_ = log_mag_;
 
   const double nyquist = rate_ / 2;
   for (int b = 0; b < 3; ++b) {
@@ -90,6 +91,9 @@ void Frontend::analyse() {
   const float peak_release = static_cast<float>(std::exp(-hop_s / kPeakRelease));
   const float fall = static_cast<float>(pick_.level_fall / 60.0 / 60.0 * hop_s);  // envelope units (60 dB) a frame
 
+  float cand_db[3], cand_centre[3], cand_flat[3];
+  double whole_w[3] = {0, 0, 0}, whole_lf[3] = {0, 0, 0};  // this frame's power rise, per octave, per band
+  const double bin_hz = rate_ / window_;
   for (int b = 0; b < 3; ++b) {
     Band& band = band_[b];
     const int lo = band_lo_[b], hi = band_hi_[b];
@@ -97,16 +101,34 @@ void Frontend::analyse() {
     // SuperFlux: each bin against the LOUDEST of its neighbours in the last
     // frame, so energy moving between bins -- a kick's pitch falling through
     // the low band, a vibrato -- is not mistaken for a new onset
-    float flux = 0, power = 0;
+    float flux = 0, power = 0, rise_hz = 0;
+    double log_sum = 0, lin_sum = 0;  // the rise's flatness
     const int top = static_cast<int>(log_mag_.size()) - 1;
     for (int k = lo; k < hi; ++k) {
       if (frames_ > 0) {
         const float before = std::max(prev_log_mag_[k], std::max(prev_log_mag_[std::max(k - 1, 0)],
                                                                   prev_log_mag_[std::min(k + 1, top)]));
-        flux += std::max(0.0f, log_mag_[k] - before);
+        const float rise = std::max(0.0f, log_mag_[k] - before);
+        flux += rise;
+        rise_hz += rise * static_cast<float>(k * bin_hz);
+        log_sum += std::log(rise + 1e-3);
+        lin_sum += rise + 1e-3;
+        // across the spectrum, by the POWER that arrived (a kick's thump
+        // outweighs its click); a bin's weight falls as 1/k, so each octave
+        // (k bins wide at bin k) counts alike and a hat's hundred bins do not
+        // outvote a kick's two
+        const float power_rise = std::max(0.0f, mag[k] * mag[k] - prev_mag_[k] * prev_mag_[k]);
+        whole_w[b] += power_rise / k;
+        whole_lf[b] += power_rise / k * std::log(k * bin_hz);
       }
       power += mag[k] * mag[k];
     }
+    cand_db[b] = band.level_prev;
+    cand_centre[b] = band.centre_prev;
+    cand_flat[b] = band.flat_prev;
+    band.centre_prev = flux > 0 ? rise_hz / flux : 0.0f;
+    const int bins = hi - lo;
+    band.flat_prev = frames_ > 0 ? static_cast<float>(std::exp(log_sum / bins) / (lin_sum / bins)) : 0.0f;
     flux /= static_cast<float>(hi - lo);
     frame_.flux[b] = flux;
 
@@ -115,6 +137,7 @@ void Frontend::analyse() {
     // falling with `release`
     const float level = std::sqrt(power / 1.5f);
     const float db = 20.0f * std::log10(level + 1e-9f);
+    frame_.db[b] = db;
     const float now = std::clamp((db + 60.0f) / 60.0f, 0.0f, 1.0f);
     band.envelope = std::max(now, band.envelope * release);
     frame_.envelope[b] = band.envelope;
@@ -159,8 +182,22 @@ void Frontend::analyse() {
     band.level_prev1 = level;
   }
 
-  if (onset_.bands) onset_.time = candidate_time - window_ / (2 * rate_) + pick_.shift;
+  if (onset_.bands) {
+    onset_.time = candidate_time - window_ / (2 * rate_) + pick_.shift;
+    for (int b = 0; b < 3; ++b) {
+      onset_.db[b] = cand_db[b];
+      onset_.centre[b] = cand_centre[b];
+      onset_.flat[b] = cand_flat[b];
+    }
+    // only the bands that fired: an open hat over a bass note is the hat
+    double w = 0, lf = 0;
+    for (int b = 0; b < 3; ++b)
+      if (onset_.bands & (1u << b)) w += whole_w_prev_[b], lf += whole_lf_prev_[b];
+    onset_.whole = w > 0 ? static_cast<float>(std::exp(lf / w)) : 0.0f;
+  }
+  for (int b = 0; b < 3; ++b) whole_w_prev_[b] = whole_w[b], whole_lf_prev_[b] = whole_lf[b];
   std::swap(log_mag_, prev_log_mag_);
+  std::swap(mag_, prev_mag_);
   ++frames_;
 }
 
