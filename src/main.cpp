@@ -48,17 +48,20 @@ void usage() {
 
 void print_event(const tactus::Event& e) {
   std::printf("{\"t\":%.4f,\"kind\":\"%s\",\"bpm\":%.2f,\"beat\":%d,\"strength\":%.3f,\"bands\":\"%s\",\"conf\":%.3f,"
-              "\"level\":[%.1f,%.1f,%.1f],\"hits\":\"%s\",\"centre\":%.0f,\"decay\":[%.1f,%.1f,%.1f]}\n",
+              "\"level\":[%.1f,%.1f,%.1f],\"hits\":\"%s\",\"centre\":%.0f,\"decay\":[%.1f,%.1f,%.1f],"
+              "\"index\":%ld,\"bar\":%d,\"marks\":\"%s\",\"since\":%.4f}\n",
               e.time, tactus::kind_name(e.kind), e.bpm, e.beat, e.strength, tactus::bands_name(e.bands),
               e.confidence, e.level[0], e.level[1], e.level[2], tactus::hits_name(e.hits), e.centre, e.decay[0],
-              e.decay[1], e.decay[2]);
+              e.decay[1], e.decay[2], e.index, e.bar, tactus::marks_name(e.marks), e.since);
 }
 
 void print_state(const tactus::State& s) {
   std::printf("{\"t\":%.4f,\"kind\":\"state\",\"bpm\":%.2f,\"phase\":%.3f,\"beat\":%d,\"conf\":%.3f,"
-              "\"locked\":%s,\"env\":[%.3f,%.3f,%.3f],\"flux\":[%.3f,%.3f,%.3f]}\n",
+              "\"locked\":%s,\"env\":[%.3f,%.3f,%.3f],\"flux\":[%.3f,%.3f,%.3f],"
+              "\"bar\":%d,\"phrase\":%d,\"section\":\"%s\",\"since\":%.4f,\"intensity\":%.3f}\n",
               s.time, s.bpm, s.phase, s.beat, s.confidence, s.locked ? "true" : "false", s.envelope[0],
-              s.envelope[1], s.envelope[2], s.flux[0], s.flux[1], s.flux[2]);
+              s.envelope[1], s.envelope[2], s.flux[0], s.flux[1], s.flux[2], s.bar, s.phrase,
+              tactus::section_name(s.section), s.section_since, s.intensity);
 }
 
 bool number(const char* s, double& out) {

@@ -5,6 +5,9 @@
 // What must hold: the beat locks to the grid and holds through the
 // breakdown; a kicked beat comes out as beat+onset with the low band, an
 // empty one as a bare beat, and an offbeat hat as an onset in the high band.
+// The sections: one breakdown, dated where the kick went, one drop on its
+// return -- "1" of a phrase -- a bar mark on every "1", and the intensity
+// high in the groove and low in the breakdown.
 #include "tactus.hpp"
 
 #include <algorithm>
@@ -63,7 +66,13 @@ int main() {
 
   tactus::Detector d;
   std::vector<tactus::Event> events;
-  for (size_t at = 0; at < x.size(); at += 256) d.process(x.data() + at, std::min<size_t>(256, x.size() - at), events);
+  tactus::State in_break, in_groove;  // late in the breakdown; late in the first groove
+  for (size_t at = 0; at < x.size(); at += 256) {
+    d.process(x.data() + at, std::min<size_t>(256, x.size() - at), events);
+    const double t = at / kRate;
+    if (t < (kBreakTo - 0.5) * 4 * beat) in_break = d.state();
+    if (t < (kBreakFrom - 0.5) * 4 * beat) in_groove = d.state();
+  }
   d.flush(events);
 
   // judge from bar 4 on: the first bars are the tracker finding the tempo
@@ -122,5 +131,30 @@ int main() {
               hats_named, expected_hats);
   check(kicks_named >= expected_kicked - 2, "a kick is named kick");
   check(hats_named >= expected_hats - 4, "an offbeat hat is named a hat, and not a kick");
+
+  // the sections
+  int breakdowns = 0, drops = 0, downbeats = 0, unmarked = 0;
+  double broke = -1, dropped = -1, drop_since = -1;
+  int drop_bar = -1, drop_beat = -1;
+  for (const tactus::Event& e : events) {
+    if (e.kind != tactus::Kind::Onset && e.beat == 0) {
+      ++downbeats;
+      if (!(e.marks & tactus::Bar)) ++unmarked;
+    }
+    if (e.marks & tactus::Breakdown) ++breakdowns, broke = e.since;
+    if (e.marks & tactus::Drop) ++drops, dropped = e.time, drop_since = e.since, drop_bar = e.bar, drop_beat = e.beat;
+  }
+  const double cut = kBreakFrom * 4 * beat, back = kBreakTo * 4 * beat;
+  std::printf("sections: %d breakdown dated %.3f s (the kick went at %.3f), %d drop at %.3f (back at %.3f), bar %d "
+              "beat %d, gone since %.3f; intensity %.2f in the groove, %.2f in the breakdown (%s)\n",
+              breakdowns, broke, cut, drops, dropped, back, drop_bar, drop_beat, drop_since, in_groove.intensity,
+              in_break.intensity, tactus::section_name(in_break.section));
+  check(breakdowns == 1 && std::fabs(broke - cut) < 0.03, "one breakdown, dated where the kick went");
+  check(drops == 1 && std::fabs(dropped - back) < 0.03, "one drop, on the kick's return");
+  check(drop_beat == 0 && drop_bar % 8 == 0 && std::fabs(drop_since - cut) < 0.03,
+        "the drop is 1 of a phrase, and says when the kick went");
+  check(unmarked == 0 && downbeats >= kBars - 2, "every 1 marked a bar");
+  check(in_break.section == tactus::Section::Breakdown, "in the breakdown, the section says so");
+  check(in_groove.intensity > 0.8 && in_break.intensity < 0.4, "intensity high in the groove, low in the breakdown");
   return failures ? 1 : 0;
 }

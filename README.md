@@ -13,6 +13,12 @@ happens:
 It also keeps a continuous **state** (tempo, phase through the beat, each
 band's level) for things that want a held value rather than a trigger.
 
+Above them, the **sections** (2026-12-04, plan.md "Sections"): each beat
+carries its bar, and marks for what starts on it -- a bar, a phrase (8
+bars), a breakdown (the kick out a whole bar), a build, a drop (the kick
+back, which becomes "1"). The state carries the section and an intensity,
+0 to 1.
+
 The design, the reasoning and what comes next are in
 **[docs/plan.md](docs/plan.md)**.
 
@@ -115,7 +121,8 @@ and the tempo ramps and bumps the way a set does:
 - breakbeat, with an empty beat 3.
 
 `score.py` runs the binary over it and scores beats, the four classes,
-onsets and tempo, for the whole set and for each section. Its output is
+onsets and tempo, for the whole set and for each section, then the section
+marks: the breakdown and the drop each within a bar, and none false. Its output is
 gitignored and comes out the same every run, so regenerate it rather than
 keep it.
 

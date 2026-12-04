@@ -14,6 +14,8 @@ What it measures, overall and per section:
              F at 50 ms, the median offset (a calibration for --shift), and
              recall per band
   off-beat   hits between beats must come out as bare onsets
+  sections   the labelled breakdown and drop: a mark of each, its `since`
+             within a bar of the section's start; marks that answer none
   tempo      the median bpm error on matched beats
 
     .venv/bin/python tactus/bench/score.py tactus/bench/out/set.wav [--bin tactus/build/tactus] [-- OPTIONS]
@@ -152,6 +154,43 @@ def score(labels: dict, events: list[dict], t0: float = 0.0, t1: float = 1e9) ->
     return r
 
 
+def sections(labels: dict, events: list[dict]) -> list[str]:
+    """The section layer: each labelled breakdown and drop against the mark
+    of its kind -- a breakdown's `since`, a drop's own time, within a bar of
+    the section's start, and how
+    long after it the mark came out -- then every breakdown or drop mark that
+    answers no label, inside the labelled music (the end's silence is not a
+    breakdown). Builds are not labelled: listed."""
+    secs = labels["sections"]
+    start, end = secs[0]["t0"], secs[-1]["t1"]
+    marked = [e for e in events if any(k in e.get("marks", "").split("+") for k in ("breakdown", "build", "drop"))]
+    used, lines, ok = set(), [], 0
+    want = [s for s in secs if s["name"] in ("breakdown", "drop")]
+    for s in want:
+        near = [b for b in labels["beats"] if abs(b["t"] - s["t0"]) < 3]
+        bar = 4 * 60 / (near[0]["bpm"] if near else 124)
+        kind = s["name"]
+        # a breakdown says when it began; a drop is its kick
+        at = (lambda e: e["since"]) if kind == "breakdown" else (lambda e: e["t"])
+        cands = [(abs(at(e) - s["t0"]), i) for i, e in enumerate(marked) if kind in e["marks"].split("+")]
+        if not cands or min(cands)[0] > bar:
+            lines.append(f"  {kind:9} at {s['t0']:7.2f}  MISSED")
+            continue
+        d, i = min(cands)
+        used.add(i)
+        e = marked[i]
+        ok += 1
+        lines.append(f"  {kind:9} at {s['t0']:7.2f}  dated {at(e):7.2f} ({(at(e) - s['t0']) * 1000:+5.0f} ms), "
+                     f"out at {e['t']:7.2f} (+{e['t'] - s['t0']:.2f} s)")
+    false = [e for i, e in enumerate(marked) if i not in used and start <= e["t"] < end - 0.1
+             and any(k in e["marks"].split("+") for k in ("breakdown", "drop"))]
+    builds = [f"{e['since']:.2f}" for e in marked if "build" in e["marks"].split("+")]
+    lines.insert(0, f"sections: {ok} of {len(want)} found within a bar; {len(false)} false"
+                 + (": " + ", ".join(f"{e['marks']} at {e['t']:.2f}" for e in false) if false else ""))
+    lines.append(f"  builds (not labelled): {', '.join(builds) if builds else 'none'}")
+    return lines
+
+
 def main() -> None:
     argv = sys.argv[1:]
     extra = []
@@ -188,6 +227,8 @@ def main() -> None:
           f"(pass --shift to correct); band recall {bands}")
     print("empty = empty beats released bare; hit = hit beats released as beat+onset; kick = kicked beats "
           "with the low band; nokick = unkicked beats without it")
+    print()
+    print("\n".join(sections(labels, events)))
 
 
 if __name__ == "__main__":

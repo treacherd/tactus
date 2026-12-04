@@ -424,7 +424,8 @@ How it runs in the binary:
    - **Later, not now:** `tactus serve`, one detector sending events over
      OSC (UDP) or a websocket. It only matters when several programs must
      share one beat.
-3. **The section layer** (agreed 2026-12-03). Above the events:
+3. **The section layer** (agreed 2026-12-03; BUILT 2026-12-04, "Sections"
+   below). Above the events:
    - intensity: kick presence over the last bars, onset energy;
    - bar and phrase counters;
    - **breakdown**, **build** and **drop** as events.
@@ -578,3 +579,47 @@ by eye (scenelab's HITS and timeline lanes), and the classifier to do it
 properly. Known: 16th hats in a dense mix read as open (the high band never
 falls far in 30 ms); test_104's breakdown names 85 claps a minute -- unheard
 whether a clap carries on there.
+
+## Sections (2026-12-04)
+
+**Phase 3, built on a dev-queue run** (`Sections` in tactus.cpp). Fed every
+event as it goes out, it adds no latency: decisions are at bar lines, from
+the bars already heard, and the drop at its own kick.
+
+- **Bars** are numbered from the PLL's beat index (`Event::index`), so a
+  beat not released (too unsure) loses no bar. Before any drop, "1" is the
+  PLL's guess -- a beat out on the bench, as expected. **At a drop, the
+  kick's beat becomes "1" of a new phrase** (bar a multiple of 8), and every
+  later beat follows.
+- **Breakdown**: a whole bar (`breakdown_bars`) with no kick, marked on the
+  next "1", dated (`Event::since`) from the first beat with no kick.
+- **Build**: in a breakdown, a bar with 1.8 times its quietest bar's hits
+  and 3 more. Not labelled on the bench (its breakdown's hats come in at
+  bar 8: found there), not seen on test_104, whose breakdown is busy:
+  expect to tune it, or to read a build from the kick coming back.
+- **Drop**: the first kick back on a beat. Off the beat -- the PLL drifted
+  through the breakdown on the bass -- only once it is in a third beat in
+  a row, "1" the first of them: a build brings single kicks and pairs, and
+  each must not drop. On its own kick while beats are let go. A drop with
+  no second kick in its bar is taken back silently (a lone kick).
+  `Event::since` says when the kick went: a scene tells a two-bar kick drop
+  from a breakdown. Only a return after 3 bars or more is a Drop SECTION
+  (`drop_after_bars`), for 8 bars; a shorter one goes back to the groove.
+- **Intensity**: 0.75 x the beats with a kick in the last 8 + 0.25 x the
+  hits in them, each against its busiest (falling 10% a minute), eased over
+  a second; 0 once beats are let go.
+
+**Scored** (score.py, `sections:`): the bench's breakdown dated +4 ms and
+out 3.4 s after it began (a bar, by design); its drop -5 ms; nothing false;
+beat scores unchanged to the digit. test_detector: one breakdown, one drop,
+intensity 0.98 in the groove and 0.13 in the breakdown.
+
+**test_104, unheard by the user.** The kick goes out for a bar or two before
+every 16-bar phrase (drops at 30.5, 45.7, 60.5, 91.4 ... 304.8 s, 30.5 s
+apart): marked breakdown and drop, as minimal house's kick drops are --
+the phrase changes a visual wants. The long breakdown: the kick gone at
+298.6 s; a lone kick at 304.8 taken back; the kick returning in ones and
+twos from 441.9 s, three in a row at 461.9 s (the drop, off the grid by
+~120 ms: the PLL drifted) and steady from 464.7 s. Which of those is the
+drop by ear is the user's call (TODO.md). Of the track: groove 55%,
+breakdown 34%, drop 10%.

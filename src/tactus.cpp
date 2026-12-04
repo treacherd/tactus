@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <string>
 
 namespace tactus {
@@ -66,6 +67,203 @@ const char* hits_name(uint8_t hits) {
   return names[hits & 63].c_str();
 }
 
+const char* marks_name(uint8_t marks) {
+  static const std::array<std::string, 32> names = [] {
+    const char* one[5] = {"bar", "phrase", "breakdown", "build", "drop"};
+    std::array<std::string, 32> t;
+    for (int m = 0; m < 32; ++m)
+      for (int i = 0; i < 5; ++i)
+        if (m & (1 << i)) t[m] += (t[m].empty() ? "" : "+") + std::string(one[i]);
+    return t;
+  }();
+  return names[marks & 31].c_str();
+}
+
+const char* section_name(Section s) {
+  switch (s) {
+    case Section::None: return "none";
+    case Section::Groove: return "groove";
+    case Section::Breakdown: return "breakdown";
+    case Section::Build: return "build";
+    case Section::Drop: return "drop";
+  }
+  return "?";
+}
+
+namespace {
+long floor_div(long a, long b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+}  // namespace
+
+// The section layer (plan.md, phase 3), fed every event as it goes out, in
+// time order: counts each bar's kicks and hits, decides the section at each
+// bar line (and the drop at its kick), and marks the beats. Its bar numbers
+// are the detector's: beat `index` is beat mod(index - origin, bpb) of bar
+// floor((index - origin) / bpb) + shift, and a drop moves origin and shift
+// so its beat is "1" of a phrase.
+struct Sections {
+  const Config& cfg;
+  long origin = 0;
+  int shift = 0;
+
+  Section section = Section::None, before_drop = Section::None;
+  double since = 0, before_since = 0;
+  bool have_bar = false;
+  double bar_start = 0;
+  int bar_kicks = 0, bar_hits = 0;
+  int kickless = 0;          // bars in a row with no kick
+  double first_kickless = 0;
+  double missed = -1;        // the first beat with no kick since the last kick
+  int quiet = 0;             // the breakdown's quietest bar's hits
+  int drop_bars = -1;        // bars since the last drop mark (-1: none to check)
+  double last_beat = -1e9;   // the last beat out
+  long last_index = -1;      // and its number
+  int kick_run = 0;          // beats in a row with a kick in them, to the last
+  long run_start = -1;       // the first of them
+
+  // intensity: per beat of the last eight, a kick in it and how many hits
+  int kicked[8] = {}, hits[8] = {}, at = 0, beat_kicks = 0, beat_hits = 0;
+  float kick_peak = 2, hit_peak = 4, target = 0;
+  double peak_time = 0;
+
+  explicit Sections(const Config& c) : cfg(c) {}
+
+  int bpb() const { return std::max(1, cfg.beats_per_bar); }
+  int pb() const { return std::max(1, cfg.phrase_bars); }
+  int in_bar(long i) const { return i < 0 ? -1 : static_cast<int>(((i - origin) % bpb() + bpb()) % bpb()); }
+  int bar_of(long i) const { return i < 0 ? -1 : static_cast<int>(floor_div(i - origin, bpb())) + shift; }
+
+  // beat `index` is "1" of a new phrase (and `e`, if it is that beat)
+  void rebar(long index, Event& e) {
+    int to = bar_of(index) + (in_bar(index) != 0 ? 1 : 0);
+    to = (std::max(0, to) + pb() - 1) / pb() * pb();
+    origin = index;
+    shift = to;
+    if (e.index == index) e.beat = 0, e.bar = to;
+  }
+
+  void see(Event& e) {
+    const bool beat = e.kind != Kind::Onset;
+    const bool kick = (e.hits & Kick) != 0;
+    const bool hit = e.kind != Kind::Beat;
+    const bool down = section == Section::Breakdown || section == Section::Build;
+    // the drop: the kick back, on a beat. Off the beat (a grid that drifted
+    // through the breakdown on the bass) only once it is in a third beat in
+    // a row -- a build brings single kicks and pairs, and each must not drop
+    // -- and "1" is then the first of them. On its own while the beat is let
+    // go (a breakdown long enough for its confidence to run out)
+    bool drop = false;
+    long anchor = -1;
+    if (kick && down) {
+      if (beat) drop = true, anchor = e.index;
+      else if (e.time - last_beat > 2.0) drop = true;
+      else if (kick_run >= 2 && beat_kicks == 0) drop = true, anchor = run_start;
+    }
+    if (beat) per_beat(e);
+    if (anchor >= 0) rebar(anchor, e);
+    if (beat) {
+      if (e.beat == 0) {
+        close_bar(e, drop);
+        e.marks |= Bar;
+        if (e.bar % pb() == 0) e.marks |= Phrase;
+      }
+      last_beat = e.time;
+      last_index = e.index;
+      if (kick) missed = -1;
+      else if (missed < 0) missed = e.time;
+    }
+    if (drop) {
+      before_drop = section;
+      before_since = since;
+      const double bar_s = 60.0 * bpb() / std::max(1.0, e.bpm);
+      section = e.time - before_since >= cfg.drop_after_bars * bar_s ? Section::Drop : Section::Groove;
+      since = e.time;
+      drop_bars = 0;
+      kickless = 0;
+      e.marks |= Drop;
+      e.since = before_since;  // when the kick went out
+    }
+    if (e.marks & (Breakdown | Build)) e.since = since;
+    if (kick) ++bar_kicks, ++beat_kicks, missed = -1;
+    if (hit) ++bar_hits, ++beat_hits;
+  }
+
+  // at a bar line: the bar just ended decides what comes next
+  void close_bar(Event& e, bool dropping) {
+    const int kicks = bar_kicks, n = bar_hits;
+    bar_kicks = bar_hits = 0;
+    const double started = bar_start;
+    bar_start = e.time;
+    if (!have_bar) {  // the first bar line: what came before was part of a bar
+      have_bar = true;
+      return;
+    }
+    if (dropping) return;  // the drop decides on its own
+    switch (section) {
+      case Section::None:
+        if (kicks >= 2) section = Section::Groove, since = started;
+        break;
+      case Section::Drop:
+      case Section::Groove:
+        if (drop_bars >= 0 && ++drop_bars == 1 && kicks < 2) {  // a lone kick, not the drop: back as it was
+          section = before_drop;
+          since = before_since;
+          drop_bars = -1;
+          break;
+        }
+        if (section == Section::Drop && drop_bars >= cfg.drop_bars) section = Section::Groove, since = e.time;
+        if (kicks > 0) {
+          kickless = 0;
+          break;
+        }
+        if (kickless++ == 0) first_kickless = started;
+        if (kickless >= std::max(1, cfg.breakdown_bars)) {
+          section = Section::Breakdown;
+          // from the beat the kick first went missing, if that was this
+          // stretch's (not a beat let go long before)
+          since = missed >= 0 && missed >= first_kickless - 60.0 * cfg.beats_per_bar / std::max(1.0, e.bpm)
+                      ? std::min(missed, first_kickless)
+                      : first_kickless;
+          e.marks |= Breakdown;
+          quiet = n;
+          kickless = 0;
+        }
+        break;
+      case Section::Breakdown:
+        quiet = std::min(quiet, n);
+        if (n >= std::max(quiet + cfg.build_more, static_cast<int>(std::ceil(quiet * cfg.build_ratio)))) {
+          section = Section::Build;
+          since = started;
+          e.marks |= Build;
+        }
+        break;
+      case Section::Build:
+        break;
+    }
+  }
+
+  // each beat closes the last one's stretch: a kick in it or not, and the
+  // last eight beats' kicks and hits against their busiest
+  void per_beat(const Event& e) {
+    const double t = e.time;
+    if (beat_kicks > 0) {
+      if (kick_run++ == 0) run_start = last_index;
+    } else {
+      kick_run = 0;
+    }
+    kicked[at] = beat_kicks > 0;
+    hits[at] = beat_hits;
+    at = (at + 1) % 8;
+    beat_kicks = beat_hits = 0;
+    int k = 0, h = 0;
+    for (int i = 0; i < 8; ++i) k += kicked[i], h += hits[i];
+    const float fall = static_cast<float>(std::pow(0.9, std::max(0.0, t - peak_time) / 60.0));
+    peak_time = t;
+    kick_peak = std::max({kick_peak * fall, static_cast<float>(k), 2.0f});
+    hit_peak = std::max({hit_peak * fall, static_cast<float>(h), 4.0f});
+    target = 0.75f * k / kick_peak + 0.25f * h / hit_peak;
+  }
+};
+
 // an onset while it is held: the event, and what its name is read from
 struct Held {
   Event e;
@@ -90,7 +288,10 @@ struct Detector::Impl {
   Event* out = nullptr;
   size_t out_max = 0, out_n = 0;
 
-  explicit Impl(const Config& c) : cfg(c), frontend(c.sample_rate, pick_from(c)), pll(pll_from(c)) {}
+  Sections sections;
+
+  explicit Impl(const Config& c)
+      : cfg(c), frontend(c.sample_rate, pick_from(c)), pll(pll_from(c)), sections(cfg) {}
 
   template <class T>
   void hold(Ring<T, 64>& ring, const T& e) {
@@ -220,7 +421,9 @@ struct Detector::Impl {
       e.kind = Kind::Beat;
       e.time = b.time;
       e.bpm = b.bpm;
-      e.beat = b.in_bar;
+      e.index = b.index;
+      e.beat = sections.in_bar(b.index);
+      e.bar = sections.bar_of(b.index);
       e.confidence = static_cast<float>(b.confidence);
       hold(beats, e);
     }
@@ -232,7 +435,15 @@ struct Detector::Impl {
     state.bpm = pll.bpm();
     const double phase = 1.0 - (pll.next_beat() - f.time) / pll.period();
     state.phase = std::clamp(phase, 0.0, std::nextafter(1.0, 0.0));
-    state.beat = pll.beat_in_bar();
+    state.beat = sections.in_bar(pll.beat_index());
+    state.bar = sections.bar_of(pll.beat_index());
+    state.phrase = state.bar < 0 ? -1 : state.bar / sections.pb();
+    state.section = sections.section;
+    state.section_since = sections.since;
+    // a beat let go (a long breakdown) has nothing going on in it to count
+    const float target = f.time - sections.last_beat > 4.0 ? 0.0f : sections.target;
+    const float k = 1.0f - std::exp(-static_cast<float>(frontend.hop() / cfg.sample_rate));
+    state.intensity += (target - state.intensity) * k;
     state.confidence = static_cast<float>(pll.confidence());
     state.locked = pll.locked();
     for (int b = 0; b < 3; ++b) {
@@ -252,7 +463,9 @@ struct Detector::Impl {
       // an onset clear of any beat goes out alone
       if (!onsets.empty() && (beats.empty() || onsets.front().e.time < beats.front().time - cfg.tolerance)) {
         if (onsets.front().e.time > horizon) return;
-        out[out_n++] = finish(onsets.front());
+        Event o = finish(onsets.front());
+        sections.see(o);
+        out[out_n++] = o;
         onsets.pop_front();
         continue;
       }
@@ -278,6 +491,12 @@ struct Detector::Impl {
         onsets.pop_front();
       }
       if (claimed) beat.kind = Kind::BeatOnset;
+      sections.see(beat);
+      // a drop renumbered the bar: any beat still held follows it
+      for (size_t i = 0; i < beats.size(); ++i) {
+        beats.at(i).beat = sections.in_bar(beats.at(i).index);
+        beats.at(i).bar = sections.bar_of(beats.at(i).index);
+      }
       out[out_n++] = beat;
     }
   }

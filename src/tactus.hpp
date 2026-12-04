@@ -40,6 +40,22 @@ const char* bands_name(uint8_t bands);  // "low+high", "" for none
 enum Hit : uint8_t { Kick = 1, Clap = 2, Snare = 4, Hat = 8, OpenHat = 16, Perc = 32 };
 const char* hits_name(uint8_t hits);  // "kick+hat", "" for none
 
+// The section layer (plan.md, phase 3): what starts on a beat, a bit each.
+// Bar on its "1"; Phrase on every eighth bar's (house changes on 8 and 16
+// bars), counted from the last drop; Breakdown once the kick has been out a
+// whole bar; Build when a breakdown fills up (a bar with clearly more hits
+// than its quietest); Drop on the kick's return -- the beat it lands on
+// becomes "1", and starts a phrase.
+enum Mark : uint8_t { Bar = 1, Phrase = 2, Breakdown = 4, Build = 8, Drop = 16 };
+const char* marks_name(uint8_t marks);  // "bar+phrase+drop", "" for none
+
+// where the music is: None (no kick heard yet), Groove (the kick in),
+// Breakdown (the kick out), Build (a breakdown filling up), Drop (the
+// phrase after the kick's return from a breakdown of a few bars or more;
+// then the groove again)
+enum class Section : uint8_t { None, Groove, Breakdown, Build, Drop };
+const char* section_name(Section s);  // "none", "groove" ...
+
 struct Event {
   Kind kind = Kind::Beat;
   double time = 0;       // s from the stream's first sample: the grid's for a
@@ -69,6 +85,20 @@ struct Event {
   // how far each band fell, dB, from the hit's peak to the end of its hold:
   // a click falls far, a ringing or open hit hardly at all
   float decay[3] = {0, 0, 0};
+
+  // the section layer, on a beat (bare or with an onset): its number since
+  // the stream began, the bar it is in (a phrase every Config::phrase_bars
+  // from the last drop), and what starts on it (Mark bits). -1, -1, 0 on an
+  // onset -- but for a drop heard while no beats go out (a breakdown long
+  // enough for the beat to be let go): marked on the kick itself
+  long index = -1;
+  int bar = -1;
+  uint8_t marks = 0;
+  // for a Breakdown or Build mark, when that section began -- a breakdown
+  // at the first beat with no kick, a bar before it was known; for a Drop,
+  // when the kick went out, so time - since is how long it was gone: a bar
+  // or two before a phrase (minimal house's kick drops), or a breakdown
+  double since = 0;
 };
 
 struct State {
@@ -80,6 +110,17 @@ struct State {
   bool locked = false;
   float envelope[3] = {0, 0, 0};  // low, mid, high: level, 0..1 (-60..0 dBFS)
   float flux[3] = {0, 0, 0};      // low, mid, high: how much each rose this frame
+
+  // the section layer, as of the last event out
+  int bar = -1;            // the bar the beat is in (Event::bar's count)
+  int phrase = -1;         // and the phrase: bar / Config::phrase_bars
+  Section section = Section::None;
+  double section_since = 0;  // s, when it began (Event::since)
+  // 0..1: how much is going on -- the kick's presence over the last two
+  // bars, with the hits' count, each against the busiest stretch heard
+  // (falling 10% a minute), eased over a second: ~1 in the groove, low in a
+  // breakdown, rising through a build
+  float intensity = 0;
 };
 
 struct Config {
@@ -116,6 +157,19 @@ struct Config {
 
   // names: a kick is a low hit within kick_db of the loudest
   float kick_db = -6.0f;
+
+  // sections: whole bars with no kick that make a breakdown; how many more
+  // hits than its quietest bar a breakdown's bar needs to be a build (both:
+  // build_ratio times as many, and build_more more); bars in a phrase; bars
+  // the kick must have been out for its return to be a Drop section (a
+  // shorter kick drop is marked Drop and goes back to the groove), and bars
+  // the drop lasts before it is the groove again
+  int breakdown_bars = 1;
+  float build_ratio = 1.8f;
+  int build_more = 3;
+  int phrase_bars = 8;
+  float drop_after_bars = 3;
+  int drop_bars = 8;
 };
 
 class Detector {
