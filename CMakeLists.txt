@@ -59,7 +59,12 @@ if(WIN32)
   target_compile_definitions(tactus PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 
-# ── tests ───────────────────────────────────────────────────────────────────
+# ── tests: only when tactus is built on its own -- a program that takes it in
+#    with add_subdirectory (scenelab) does not build them, so its ctest must
+#    not list them ───────────────────────────────────────────────────────────
+if(NOT PROJECT_IS_TOP_LEVEL)
+  return()
+endif()
 enable_testing()
 # the detector against a groove made in the test
 add_executable(test_detector tests/test_detector.cpp)

@@ -468,10 +468,15 @@ scores come in phase 3.
 ## Open (the user's call)
 
 - **Which part of the DJ library**, and copying it to the Mac.
-- **The visuals and lighting program:**
-  - its name, and where it lives;
-  - whether precession's `themes.hpp` and `kit.hpp` move to a folder both
-    programs build from (one copy, so the suite can't drift), or stay in
-    precession's window with the new program reading them from there.
+- ~~**The visuals and lighting program:** its name and home; where
+  `themes.hpp` and `kit.hpp` live.~~ Answered 2026-12-04: **scenelab**,
+  `software/scenelab/`; the look moved to `software/shared/look/`.
+- **`State::locked` flips on real music.** It needs confidence ≥ 0.6 AND
+  the last steering onset within 8% of a beat (`Pll::update_locked`), so it
+  follows each kick's timing: on test_104 (2026-12-04) it changed 57 times
+  a minute, locked 60% of the time, while confidence held ≥ 0.6 for 99%.
+  scenelab reads confidence at the two thresholds instead. Whether
+  `locked` should be held (a few beats of hysteresis) is for after the
+  desk test.
 - **The name.** `tactus` is a working name. Renaming is free until something
   depends on it.
