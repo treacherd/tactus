@@ -47,9 +47,10 @@ void usage() {
 }
 
 void print_event(const tactus::Event& e) {
-  std::printf("{\"t\":%.4f,\"kind\":\"%s\",\"bpm\":%.2f,\"beat\":%d,\"strength\":%.3f,\"bands\":\"%s\",\"conf\":%.3f}\n",
+  std::printf("{\"t\":%.4f,\"kind\":\"%s\",\"bpm\":%.2f,\"beat\":%d,\"strength\":%.3f,\"bands\":\"%s\",\"conf\":%.3f,"
+              "\"level\":[%.1f,%.1f,%.1f]}\n",
               e.time, tactus::kind_name(e.kind), e.bpm, e.beat, e.strength, tactus::bands_name(e.bands),
-              e.confidence);
+              e.confidence, e.level[0], e.level[1], e.level[2]);
 }
 
 void print_state(const tactus::State& s) {

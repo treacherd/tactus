@@ -222,6 +222,13 @@ audio blocks ─> frontend ─> onsets ─┬─> PLL (the beat) ─┐
   An onset's strength is its rise in *linear* level against the band's
   biggest rise in the last minute. The log scale finds quiet onsets but
   would weigh a leak as heavily as a kick.
+
+  An onset's **level** is how loud each band got over its first 40 ms (the
+  time it is held anyway), in dB against that band's **loudest**: the
+  envelope's highest, falling 3 dB a minute (`Config::level_fall`). Within
+  a track the loudest kicks hardly change; in a set, a next track mixed in
+  quieter rescales within its own length. Strength says how sudden, level
+  how loud. Steering still reads strength only.
 - **PLL** (`src/pll.*`): audio_dmx's loop, ported to C++, plus an integral
   term. Without that term, a tempo even 1 bpm off left every beat 30-60 ms
   early. Only strong low-band onsets steer it (strength ≥ 0.15).
@@ -480,3 +487,55 @@ scores come in phase 3.
   desk test.
 - **The name.** `tactus` is a working name. Renaming is free until something
   depends on it.
+
+## Kick or bassline (2026-12-04)
+
+**The user's rule: the lows are the bedrock -- kicks only.** The bassline
+must not trigger the low lane; mid and high give their own "wandering"
+triggers. And **a kick is told by LEVEL, against the track's loudest kicks,
+not by strength** against the last minute (the user's call, 2026-12-04):
+within one track the loudest kicks are the same all through, and a quieter
+ghost kick may later give a smaller reaction.
+
+What test_104 (Kelp Country, 10:44, from 0:30) showed:
+
+- **Strength cannot tell them apart.** 473 strong (≥ 0.6) low onsets on the
+  beat, 445 between beats. Between beats they sit mostly on the offbeat
+  (0.5 of the beat) and at 0.75: the bassline. With **sidechain
+  compression** the bass ducks under each kick and swells back between
+  them (the user), so it rises sharply every beat; and in a breakdown, with
+  no kick, the bass's rises become the minute's biggest.
+- **Level can.** Strong low onsets on the beat: median −2.3 dB against the
+  loudest. Low onsets between beats: median −32.6 dB, 90% under −11.6 dB.
+  Per section, low onsets within 6 dB of the loudest, on the beat / between:
+  grooves 190/15, 142/6, 97/1; breakdown 4/19; 6:30-8:00 19/29.
+- **6:30-8:00, after the breakdown, the grid is a 16th out.** Kick-loud
+  low hits (−4 dB) land at 0.25 of tactus's beat, and the whole pattern
+  sits a 16th late until 8:00, when it is back on. Not extra kicks: the
+  tracker re-found the grid on the bass's rises. Steering by level as well
+  as strength may fix it -- untried.
+
+Built 2026-12-04: `Event::level` (tactus), and in scenelab `is_kick()` =
+a low hit within 6 dB of the loudest, sized by its level -- the low lane and
+the low flash show kicks only, the rest of the low band drawn faint.
+Unchanged: the bench (`bench/out/set.wav`) scores exactly as before.
+
+Open, to refine systematically later (the user: get everything in place
+first):
+
+- **Steer the PLL by level too**, measured on test_104's 6:30-8:00 and the
+  bench.
+- **A low band under ~80 Hz** for the kick (the user's suggestion). The FFT
+  cannot do it: a 1024 window at 48 kHz has 47 Hz bins, so the low band is
+  TWO bins (~47 and ~94 Hz) and "under 80 Hz" is one bin, still spanning
+  0-94 Hz. A time-domain filter (a biquad low-pass at 80 Hz, its own
+  envelope) would, at no cost in timing. In minimal house the sub bass
+  often sits at the kick's fundamental anyway, so measure before trusting
+  it.
+- **The start of a file.** The loudest is the loudest heard so far: a track
+  that opens on bass alone reads its bass as kicks until the first kick.
+  A whole-track pass (Phases) can seed it; live, the last track's carries
+  over.
+- **Kicks 25-60 ms off the beat** come out as onsets of their own, not
+  beat+onset (379 low onsets on test_104, 112 strong). scenelab counts a
+  kick either way; the fusion's tolerance is for the desk test.

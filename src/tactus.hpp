@@ -40,6 +40,16 @@ struct Event {
   float strength = 0;    // 0..1, the onset's; 0 for a bare beat
   uint8_t bands = 0;     // Band bits of the onset; 0 for a bare beat
   float confidence = 0;  // the beat tracker's, 0..1
+  // how LOUD each band -- low, mid, high -- got over the hit's first `delay`,
+  // in dB against that band's loudest (Config::level_fall): 0 as loud as the
+  // loudest kicks, -6 half as loud; -60 for a bare beat. Strength says how
+  // sudden a hit was against the last minute's; level says how loud it was
+  // against the track. A kick is near 0 in the low band, the bassline
+  // between kicks far below (median -22 dB on test_104), where strength
+  // cannot tell them apart: in a breakdown the bass's rises become the
+  // biggest of the minute, and with sidechain compression the bass swells
+  // back between the kicks. The user's call, 2026-12-04
+  float level[3] = {-60, -60, -60};
 };
 
 struct State {
@@ -80,6 +90,10 @@ struct Config {
   double min_gap = 0.060;        // s between two onsets in one band
   float silence = -50.0f;        // dBFS a band must be above to have an onset
   double onset_shift = 0.0;      // s added to every onset's time (calibration)
+
+  // the yardstick of Event::level: each band's loudest, falling this many dB
+  // a minute -- slow, as the loudest kicks of a track hardly change
+  float level_fall = 3.0f;
 };
 
 class Detector {

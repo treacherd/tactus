@@ -47,7 +47,7 @@ tactus::Detector det(cfg);                   // once, at startup
 // in the audio callback, every block:
 tactus::Event events[16];
 size_t n = det.process(left, right, frames, events, 16);
-for (size_t i = 0; i < n; ++i) { /* events[i].kind, .time, .strength, .bands ... */ }
+for (size_t i = 0; i < n; ++i) { /* events[i].kind, .time, .strength, .level, .bands ... */ }
 float pulse = 1.0f - static_cast<float>(det.state().phase);   // a held value
 ```
 
@@ -72,10 +72,10 @@ microphone permission the first time. It says so if the input is silent,
 and refuses if no audio system answers.
 
 ```json
-{"t":10.3293,"kind":"beat+onset","bpm":122.12,"beat":1,"strength":1.000,"bands":"low+mid+high","conf":1.000}
-{"t":10.4593,"kind":"onset","bpm":122.10,"beat":-1,"strength":0.262,"bands":"high","conf":1.000}
-{"t":10.8300,"kind":"state","bpm":122.10,"phase":0.041,"beat":2,"conf":0.992,"locked":true,"env":[0.219,0.283,0.166],"flux":[3.346,1.042,0.835]}
-{"t":100.2304,"kind":"beat","bpm":123.94,"beat":1,"strength":0.000,"bands":"","conf":0.904}
+{"t":140.4793,"kind":"beat+onset","bpm":127.46,"beat":3,"strength":0.848,"bands":"low+mid+high","conf":1.000,"level":[-2.5,-7.1,-9.9]}
+{"t":140.8493,"kind":"onset","bpm":126.88,"beat":-1,"strength":0.023,"bands":"high","conf":1.000,"level":[-13.0,-23.2,-32.4]}
+{"t":140.0000,"kind":"state","bpm":127.48,"phase":0.993,"beat":1,"conf":1.000,"locked":true,"env":[0.803,0.716,0.341],"flux":[0.000,0.031,0.338]}
+{"t":310.0208,"kind":"beat","bpm":124.98,"beat":3,"strength":0.000,"bands":"","conf":0.976,"level":[-60.0,-60.0,-60.0]}
 ```
 
 | field | meaning |
@@ -83,7 +83,8 @@ and refuses if no audio system answers.
 | `t` | seconds from the start: the grid's time for a bare beat, the hit's otherwise |
 | `kind` | `beat`, `onset`, `beat+onset` (or `state`) |
 | `beat` | position in the bar, 0-3. Which one is "1" is not known yet (plan: the network) |
-| `strength` | 0-1, how big the hit was against the band's biggest of the last minute |
+| `strength` | 0-1, how sudden the hit was against the band's biggest rise of the last minute |
+| `level` | low, mid, high: how LOUD each band got over the hit's first 40 ms, in dB against that band's loudest (0 = as loud as the loudest kicks, −6 = half as loud; −60 for a bare beat). What tells a kick from the bassline: strength cannot (plan.md, Decided) |
 | `bands` | where it hit: `low` (kick, bass), `mid` (clap, snare, rim), `high` (hats) |
 | `conf` | the beat tracker's confidence. Beats under 0.25 are not released |
 | `phase` | 0-1 through the current beat, 0 on it. Use it for anything held |

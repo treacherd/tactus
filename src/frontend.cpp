@@ -88,6 +88,7 @@ void Frontend::analyse() {
   const double candidate_time = frame_.time - hop_s;  // the frame before this one
   const float release = static_cast<float>(std::exp(-hop_s / kEnvelopeRelease));
   const float peak_release = static_cast<float>(std::exp(-hop_s / kPeakRelease));
+  const float fall = static_cast<float>(pick_.level_fall / 60.0 / 60.0 * hop_s);  // envelope units (60 dB) a frame
 
   for (int b = 0; b < 3; ++b) {
     Band& band = band_[b];
@@ -117,6 +118,13 @@ void Frontend::analyse() {
     const float now = std::clamp((db + 60.0f) / 60.0f, 0.0f, 1.0f);
     band.envelope = std::max(now, band.envelope * release);
     frame_.envelope[b] = band.envelope;
+
+    // the level against the band's loudest: the yardstick a kick is told
+    // from the bassline by. Within a track the loudest kicks hardly change,
+    // so the reference falls only slowly (level_fall dB a minute): a set's
+    // next track, mixed in a little quieter, rescales within its own length
+    band.loudest = std::max(band.envelope, band.loudest - fall);
+    frame_.level[b] = band.loudest > 0 ? std::min(0.0f, (band.envelope - band.loudest) * 60.0f) : -60.0f;
 
     // the candidate is the previous frame: an onset if it stands above the
     // threshold, rose from the frame before it, and this frame fell back

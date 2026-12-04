@@ -23,6 +23,7 @@ OnsetPick pick_from(const Config& c) {
   p.min_gap = c.min_gap;
   p.shift = c.onset_shift;
   p.silence = c.silence;
+  p.level_fall = c.level_fall;
   return p;
 }
 
@@ -101,6 +102,14 @@ struct Detector::Impl {
       }
     }
 
+    // each held onset takes the loudest each band got over its first
+    // `delay` -- the time it is held anyway, so measuring costs no latency
+    for (size_t i = 0; i < onsets.size(); ++i) {
+      Event& e = onsets.at(i);
+      if (f.time > e.time + cfg.delay) continue;
+      for (int b = 0; b < 3; ++b) e.level[b] = std::max(e.level[b], f.level[b]);
+    }
+
     const int n = pll.tick(f.time, ticked, 8);
     for (int i = 0; i < n; ++i) {
       const PllBeat& b = ticked[i];
@@ -158,6 +167,7 @@ struct Detector::Impl {
           beat.time = o.time;  // the hit's time, not the grid's
         }
         beat.strength = std::max(beat.strength, o.strength);
+        for (int b = 0; b < 3; ++b) beat.level[b] = std::max(beat.level[b], o.level[b]);
         beat.bands |= o.bands;
         claimed = true;
         onsets.pop_front();

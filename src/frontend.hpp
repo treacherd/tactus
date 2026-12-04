@@ -27,6 +27,7 @@ struct OnsetPick {
   double min_gap = 0.060;
   double shift = 0.0;
   float silence = -50.0f;  // dBFS a band must be above to have an onset
+  float level_fall = 3.0f;  // dB a minute a band's loudest falls by (Config)
 };
 
 struct Onset {
@@ -41,6 +42,7 @@ struct Frame {
   double time = 0;              // s, just after the frame's newest sample
   float flux[3] = {0, 0, 0};
   float envelope[3] = {0, 0, 0};
+  float level[3] = {-60, -60, -60};  // dB against the band's loudest, <= 0
 };
 
 class Frontend {
@@ -92,6 +94,7 @@ class Frontend {
     float sum = 0;
     double last_onset = -1e9;
     float envelope = 0;
+    float loudest = 0;  // the envelope's highest, falling by level_fall a minute
   } band_[3];
 };
 
