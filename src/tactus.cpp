@@ -22,6 +22,8 @@ namespace {
 constexpr double kMerge = 0.015;
 // how near an onset must be to a kick the network heard to be named kick
 constexpr double kKickNear = 0.020;
+// a kick this near a beat (a fraction of one) after a breakdown is the drop
+constexpr double kNearBeat = 0.15;
 
 OnsetPick pick_from(const Config& c) {
   OnsetPick p;
@@ -123,6 +125,7 @@ struct Sections {
   long last_index = -1;      // and its number
   int kick_run = 0;          // beats in a row with a kick in them, to the last
   long run_start = -1;       // the first of them
+  long drop_at = -1;         // a drop's beat not yet out: its bar line is the drop's
 
   // intensity: per beat of the last eight, a kick in it and how many hits
   int kicked[8] = {}, hits[8] = {}, at = 0, beat_kicks = 0, beat_hits = 0;
@@ -150,23 +153,35 @@ struct Sections {
     const bool kick = (e.hits & Kick) != 0;
     const bool hit = e.kind != Kind::Beat;
     const bool down = section == Section::Breakdown || section == Section::Build;
-    // the drop: the kick back, on a beat. Off the beat (a grid that drifted
-    // through the breakdown on the bass) only once it is in a third beat in
-    // a row -- a build brings single kicks and pairs, and each must not drop
-    // -- and "1" is then the first of them. On its own while the beat is let
-    // go (a breakdown long enough for its confidence to run out)
+    // the drop: the kick back, on a beat. Or NEAR one, within kNearBeat of
+    // the grid either side: the beat coasts through a breakdown with nothing
+    // to steer it, and a tempo that moved before it leaves the grid a few
+    // tens of ms out by the end -- more than a beat's claim -- so the first
+    // kick back goes out as an onset (the bench: 39 ms, the drop dated a
+    // beat late). The beat it is near is "1", the drop dated at the kick.
+    // A 16th off the beat is not near: a build's kicks on the "a" stay
+    // kicks. Off the beat (a grid that drifted through the breakdown on the
+    // bass) only once it is in a third beat in a row -- a build brings
+    // single kicks and pairs, and each must not drop -- and "1" is then the
+    // first of them. On its own while the beat is let go (a breakdown long
+    // enough for its confidence to run out)
     bool drop = false;
     long anchor = -1;
     if (kick && down) {
+      const double gone = (e.time - last_beat) * std::max(1.0, e.bpm) / 60.0;  // beats since the last
       if (beat) drop = true, anchor = e.index;
       else if (e.time - last_beat > 2.0) drop = true;
+      else if (last_index >= 0 && gone <= kNearBeat) drop = true, anchor = last_index;
+      else if (last_index >= 0 && gone >= 1 - kNearBeat && gone <= 1 + kNearBeat) drop = true, anchor = last_index + 1;
       else if (kick_run >= 2 && beat_kicks == 0) drop = true, anchor = run_start;
+      if (anchor > last_index) drop_at = anchor;  // its beat is still to come
     }
     if (beat) per_beat(e);
     if (anchor >= 0) rebar(anchor, e);
     if (beat) {
       if (e.beat == 0) {
-        close_bar(e, drop);
+        close_bar(e, drop || e.index == drop_at);
+        if (e.index >= drop_at) drop_at = -1;
         e.marks |= Bar;
         if (e.bar % pb() == 0) e.marks |= Phrase;
       }
@@ -341,12 +356,20 @@ struct Detector::Impl {
     float p[HitNet::kOutputs];
     net.run(frames, p);
     newest = mel.time() - net.look_ms() / 1000.0 + cfg.net_shift;
-    const double peak = newest - mel.hop() / cfg.sample_rate;
+    const double at_peak = newest - mel.hop() / cfg.sample_rate;  // the frame before
     const int which[2] = {HitNet::Kick, HitNet::Clap};
     for (int j = 0; j < 2; ++j) {
       Peak& w = waiting[j];
       const float a = back2[j], b = back1[j], c = p[which[j]];
       if (b >= cfg.net_threshold && b >= a && b > c) {
+        // between frames: the top of the parabola through the three answers
+        // (half a frame at most either way), so a kick's time does not step
+        // in whole 5 ms frames. On 101 library tracks: 97.2 -> 97.3% of beats
+        // right (Hood Rat 79 -> 88%). It does not cure the bench's drift
+        // through a tempo ramp: that is the loop's lag (training_notes 6.4)
+        const float curve = a - 2 * b + c;
+        const double off = curve < 0 ? std::clamp(0.5 * (a - c) / curve, -0.5, 0.5) : 0.0;
+        const double peak = at_peak + off * mel.hop() / cfg.sample_rate;
         if (w.open && peak - w.t < cfg.net_gap) {
           if (b > w.v) {  // the larger takes its place
             if (j == 0) unhear(w.t);

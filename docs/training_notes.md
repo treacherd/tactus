@@ -538,7 +538,7 @@ time:
 1. what the network hears;
 2. the network;
 3. the beat steered by its kicks;
-4. the bench.
+4. the bench (done 2026-12-05: the drop mended; the ramp lag kept, below).
 
 The full-library run comes after, on the GPU: its weights drop into the
 same code.
@@ -804,3 +804,79 @@ one beat in two there):
 |---|---|---|
 | network | **65%** | **2** |
 | physics | 30% | 122 |
+
+### 6.4 The bench (2026-12-05)
+
+The real tracks score the beat against Beat This!'s grid, but each of them
+holds one tempo from start to end. The **bench** (`bench/synth.py`,
+`bench/score.py`) is a made-up DJ-set excerpt with exact labels, for what a
+set does and a track does not:
+
+- the tempo **ramps** from 122 to 124 bpm across the groove, as a DJ
+  pushes the pitch;
+- a 16-bar **breakdown** with no kick at all, only rims and hats off the
+  beat;
+- the **drop**, then a bump to 125;
+- a breakbeat with an empty beat 3.
+
+`score.py` runs the real `tactus file` on it. Both steerings:
+
+| bench | network: beats F25 (within 25 ms) / late by, breakdown | the drop dated | onsets: breakdown | the drop |
+|---|---|---|---|---|
+| before | 0.61 / +21 ms (39 at worst) | **+485 ms** (a beat late) | 1.00 / +11 ms | -5 ms |
+| after the fix below | 0.61 / +21 ms | **-5 ms** | 1.00 / +11 ms | -5 ms |
+
+Everywhere else the two steerings score the same: 0.99 of beats found
+within 70 ms, and every kicked beat named.
+
+**What the breakdown shows: the loop coasts, a little slow.** Two terms:
+- **Coasting** is the loop predicting beats with nothing to correct it.
+  The network steers only by kicks (and claps at a quarter), and this
+  breakdown has neither. The onsets steering held on through it to the
+  rims and hats, which is why it scores 1.00 there.
+- **Ramp lag** is how far behind a moving tempo the loop's tempo sits. A
+  loop that follows a ramp closely also follows every false or early kick,
+  so some lag is the price of steadiness. Here it was 0.15 bpm, about
+  0.6 ms a beat, which over 64 coasted beats adds up to 39 ms.
+
+Coasting is the right thing to do when nothing marks the beat, and real
+tracks hold one tempo: on them the loop is unbiased (6.3: 4 ms median). So
+the lag was tested, not assumed. Faster loops (phase/period gains 0.04 /
+0.02 and 0.08 / 0.03, against 0.12 / 0.015 now) cure the bench but cost real
+tracks:
+
+| 101 library tracks in range | right | offbeat | found |
+|---|---|---|---|
+| as committed (6.3) | 97.2% | 0.9% | 96.3% |
+| + sub-frame kick times (below) | **97.3%** | 0.9% | **96.4%** |
+| + a faster loop, 0.04 / 0.02 | 96.8% | 1.0% | 96.1% |
+
+The faster loop wins on some tracks, but Late Night falls from 60% to 18%
+and On Deck from 80% to 69%: it follows those tracks' false kicks. The
+gains stay. Once the library training has cut the false kicks, the faster
+loop is worth trying again.
+
+**Sub-frame kick times.** The network answers every 5 ms, so a kick's peak
+was dated to a whole frame. Now it is placed at the top of a parabola
+through the peak and its two neighbours, at most half a frame either way.
+That moves the totals by a tenth of a point (Hood Rat 79 to 88%). It does
+not cure the ramp lag; that was the first guess, and the comparison
+disproved it.
+
+**What the drop showed, and the fix.** After a breakdown the drop is "the
+kick back, on a beat". A beat claims a hit within 25 ms of it (the claim
+tolerance, set by the 40 ms hold: a hit later than that is not known in
+time). After 39 ms of drift, the first kick back went out as a plain
+onset, not on a beat, so the section layer waited for the next kick:
+the drop came a beat late. A scenelab set that changes scene at the drop
+would have changed it a beat late.
+
+Now, after a breakdown, a kick within 0.15 of a beat of the grid, on
+either side, is the drop. The beat it is near becomes "1", and the drop is
+dated at the kick. If the kick comes before its beat, that beat's bar line
+counts as the drop's, so the drop is not undone as "a lone kick". A 16th
+off the beat (0.25) is not near: a build's kicks on the "a" of a beat stay
+kicks. The breakdown's own drift is unchanged; only the drop is mended.
+
+tactus's 4 tests and scenelab's 7 pass. The beats on real tracks cannot
+change: the section layer only numbers bars and marks events.
