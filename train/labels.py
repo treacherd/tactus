@@ -149,7 +149,9 @@ def name(g: dict) -> list[str]:
     - kick: 40% or more of it below 150 Hz, and ADTOF hears a kick in most
       of its hits -- or a snare: ADTOF misses a kick under a clap
     - clap (clap and snare, as in tactus): ADTOF hears a snare in most of
-      its hits (it has no clap; a clap comes out as its snare)
+      its hits (it has no clap; a clap comes out as its snare) -- unless it
+      hears a hi-hat in 90%+ of them and the group plays on the "&": then
+      it is the offbeat hat
     - hat: centred above 5 kHz, or above 2.5 kHz with ADTOF hearing a hat;
       open (ohat) if its top end rings 60 ms+
     - perc: the rest that is percussive (flatness 0.1+). ADTOF calls perc
@@ -162,10 +164,18 @@ def name(g: dict) -> list[str]:
     names = []
     if g["low"] >= 0.4 and (a["kick"] >= 0.5 or a["snare"] >= 0.5):
         names.append("kick")
-    if a["snare"] >= 0.5:
+    # ADTOF hears a hi-hat in nearly every hit and it plays on the "&": the
+    # offbeat open hat, whatever snare ADTOF also hears in it (on the pilot
+    # these were called claps, and a network trained on the other tracks
+    # heard them as hats: Road's 918 at 6.7 kHz, Protobop's seven groups)
+    on_and = sum(c for p, c in g.get("positions", {}).items() if p.endswith("&")) / max(1, g.get("hits", 1))
+    offbeat_hat = a["hihat"] >= 0.9 and on_and >= 0.6
+    if a["snare"] >= 0.5 and not (offbeat_hat and not names):
         names.append("clap")
     if names:
         return names
+    if offbeat_hat:
+        return ["ohat" if g["ring_ms"] >= 60 else "hat"]
     if g["centre"] >= 5000 or (g["centre"] >= 2500 and a["hihat"] >= 0.5):
         return ["ohat" if g["ring_ms"] >= 60 else "hat"]
     if g["flatness"] >= 0.1:

@@ -116,6 +116,7 @@ def main() -> None:
     ap.add_argument("--looks", default="10,20,30")
     ap.add_argument("--epochs", type=int, default=12)
     ap.add_argument("--device", default="mps")
+    ap.add_argument("--fold", type=int, default=0, help="which fifth of the tracks to hold out (0-4)")
     a = ap.parse_args()
     out, dev = Path(a.out), torch.device(a.device)
     if a.device == "mps" and not torch.backends.mps.is_available():
@@ -133,7 +134,7 @@ def main() -> None:
         if not bf.exists():
             np.save(bf, find_onsets(load_mono(out / k / "bass.wav")))
         tracks[k]["bass_t"] = np.load(bf)
-    test = [k for k in keys if trial.is_test(k)]
+    test = [k for k in keys if trial.is_test(k, a.fold)]
     train = [k for k in keys if k not in test]
     print(f"{len(keys)} tracks ({len(train)} to learn from, {len(test)} held out)", flush=True)
 
@@ -209,10 +210,12 @@ def main() -> None:
             extra = (f"; answer-key kicks found {pc(t['key_found'], t['key'])}, bassline notes called kick {pc(t['bass_kick'], t['bass'])}"
                      if nm == "kick" else "")
             print(f"  {nm:5s}: found {pc(t['found_of_labels'], t['labels'])} of {t['labels']}, its hits real {pc(t['real'], t['found'])}{extra}", flush=True)
-        torch.save({"state": net.state_dict(), "mu": mu, "sd": sd, "look_ms": look, "names": NAMES}, res_dir / f"detect_{int(look)}ms.pt")
+        torch.save({"state": net.state_dict(), "mu": mu, "sd": sd, "look_ms": look, "names": NAMES},
+                   res_dir / f"detect_{int(look)}ms{'' if a.fold == 0 else f'_fold{a.fold}'}.pt")
         del M_t
-    (res_dir / "detect.json").write_text(json.dumps(results, indent=1) + "\n")
-    (res_dir / "detect_hits.json").write_text(json.dumps(found_all) + "\n")
+    tag = "" if a.fold == 0 else f"_fold{a.fold}"
+    (res_dir / f"detect{tag}.json").write_text(json.dumps(results, indent=1) + "\n")
+    (res_dir / f"detect_hits{tag}.json").write_text(json.dumps(found_all) + "\n")
 
 
 if __name__ == "__main__":

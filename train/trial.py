@@ -120,9 +120,11 @@ def features(d: Path, cache: Path) -> dict:
     return out
 
 
-def is_test(key: str) -> bool:
-    """Every fifth track, by its name's hash, is held out of training."""
-    return int(hashlib.sha1(key.encode()).hexdigest(), 16) % 5 == 0
+def is_test(key: str, fold: int = 0) -> bool:
+    """Every fifth track, by its name's hash, is held out of training; fold
+    0-4 says which fifth (cross-validation: five runs, each track held out
+    once)."""
+    return int(hashlib.sha1(key.encode()).hexdigest(), 16) % 5 == fold
 
 
 class Net(nn.Module):

@@ -12,10 +12,12 @@ every source, so only the events differ:
   and at every beat looks at the events of the last 8 seconds; its beat goes
   where most of them fall in the beat (the peak of their phase density --
   as a phase-locked loop locks to the strongest train of events, not their
-  average). Once locked it only corrects within 0.15 of a beat, and holds
+  average). Once locked it only corrects within 0.15 of a beat, half of the
+  way each beat (a few stray hits in a breakdown must not walk it), and holds
   where nothing supports it (a breakdown; a section with only a ghost kick
   off the beat); after 4 bars unsupported, or a bar with twice the support
-  elsewhere, it searches the whole beat again.
+  elsewhere, it searches the whole beat again -- given 8 events at least:
+  a few stray hits in a breakdown must not re-lock it.
 
 Scored at every beat of the track (from 8 s in): RIGHT if the tracker's beat
 is within a tenth of a beat (47 ms at 128 bpm) of the true beat, OFFBEAT if
@@ -40,6 +42,8 @@ KAPPA = 12.0          # how narrow each event's vote is: about a twentieth of a 
 CAPTURE = 0.15        # once locked, how far (beats) it looks from where it is
 SUPPORT = 0.5         # events' worth of density needed there, per MIN_EVENTS
 LOST = 16             # beats without support before it searches the whole beat
+GAIN = 0.5            # how much of the way to the events' phase it moves per beat
+MIN_ACQUIRE = 8       # events in the window before it searches the whole beat
 
 
 def track_lock(events: np.ndarray, grid: np.ndarray) -> np.ndarray:
@@ -57,15 +61,17 @@ def track_lock(events: np.ndarray, grid: np.ndarray) -> np.ndarray:
             ph = (w - T) / P
             dens = np.exp(KAPPA * (np.cos(2 * np.pi * (ph[None, :] - PHASES[:, None])) - 1)).sum(1)
             if np.isnan(last) or lost >= LOST:
-                last, lost = float(PHASES[np.argmax(dens)]), 0
+                if len(w) >= MIN_ACQUIRE:                   # a whole-beat search needs more evidence
+                    last, lost = float(PHASES[np.argmax(dens)]), 0
             else:
                 near = np.abs((PHASES - last + 0.5) % 1.0 - 0.5) <= CAPTURE
                 here = dens[near].max()
-                if here >= SUPPORT * MIN_EVENTS:
-                    last = float(PHASES[near][np.argmax(dens[near])])
+                if here >= SUPPORT * MIN_EVENTS:            # move GAIN of the way there, as a loop corrects
+                    step = (float(PHASES[near][np.argmax(dens[near])]) - last + 0.5) % 1.0 - 0.5
+                    last = (last + GAIN * step + 0.5) % 1.0 - 0.5
                 # a much stronger train elsewhere for a bar wins (lock to the
                 # main kick, not a syncopated one it caught first)
-                stronger = dens.max() > 2 * here
+                stronger = dens.max() > 2 * here and len(w) >= MIN_ACQUIRE
                 lost = lost + 1 if (here < SUPPORT * MIN_EVENTS or stronger) else 0
                 if stronger and lost >= 4:
                     lost = LOST
@@ -83,9 +89,10 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("out", nargs="?", default=str(HERE / "data" / "pilot"))
     ap.add_argument("--look", default="20")
+    ap.add_argument("--hits", default=str(HERE / "data" / "trial" / "detect_hits.json"))
     a = ap.parse_args()
     out = Path(a.out)
-    det = json.loads((HERE / "data" / "trial" / "detect_hits.json").read_text())[a.look]
+    det = json.loads(Path(a.hits).read_text())[a.look]
     src = {}
     for k, found in det.items():
         ev = [json.loads(l) for l in (out / k / "tactus_mix.jsonl").read_text().splitlines() if l.strip()]

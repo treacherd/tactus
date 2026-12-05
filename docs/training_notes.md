@@ -325,3 +325,170 @@ differ by about 33 dB, CPU against CPU too. Demucs shifts the audio by a
 **random** amount before separating (`shifts=1`, a quality trick). A run is
 made repeatable by fixing the random **seed**, the number the random
 choices start from. `separate.py` now does.
+
+## Step 5: the pilot, and the first networks (2026-12-05)
+
+The user dropped a month folder from the library (`train/26-06/`, 61 MP3s)
+and asked for a development loop while away: run it, find what is weak, fix
+it, run again.
+
+**The pipeline.** `pilot.py` runs steps 2-4 on every track in a folder, at
+any depth:
+
+1. decode (ffmpeg);
+2. Demucs on the GPU;
+3. Beat This!;
+4. ADTOF on the drum stem and on the mix;
+5. the labels;
+6. an answer key of kicks (`kickref.py`: step 0's matcher, now automatic);
+7. the scores (`check.py`).
+
+Each track gets a folder named by a hash of its content. Every step is
+skipped if its output is there, so the run can be stopped and remade
+(`--redo`). It takes about 75 s a track.
+
+### What the pilot broke, and the fixes
+
+Each fix is a lesson in where labels go wrong.
+
+1. **Beat This!'s extra beats.** In a broken breakdown it put 14 beats
+   80-360 ms apart. Numbered gap by gap, each counted as a whole beat, and
+   every later beat was misnumbered: the grid sat 931 ms off its own beats.
+   Now each beat is measured from the last one that was ON the beat, and
+   one off phase is set aside. The grid sits 4.9 ms off. (A moving tempo
+   gets a local line instead.)
+2. **Physics alone misnamed whole groups.**
+   - Offbeat open hats centred at 3-4 kHz were called claps.
+   - A closed hat centred at 9 kHz was called perc: the noise measure
+     stopped at 8 kHz.
+   - Bass leaking into the drum stem was called a kick.
+
+   ADTOF's vote now joins the physics: a snare vote means a clap, and a
+   kick needs ADTOF to hear a kick (or a snare: it misses a kick under a
+   clap).
+3. **Kicks in no group.** HDBSCAN leaves out hits that vary, and a kick
+   varies with whatever lands on it. A hit in no group is now named kick or
+   clap on its own where ADTOF backs it; its other answers stay *unknown*
+   and are left out of training.
+4. **The answer key had bass notes in it.** On Eastside Sunset, 128
+   offbeat "kicks" were bassline notes with a kick's shape below 400 Hz:
+   nothing in the drum stem there, the bass stem up 31 dB. A match now needs
+   a kick's low end in the drum stem.
+5. **Duplicates.** 61 files were 31 tracks: the mood folders hold copies,
+   12 of them re-tagged (different bytes, the same samples). They are now
+   caught by a hash of the *decoded audio*. A track in both the training
+   and the test set would have made every score below look better than it
+   is.
+6. **Offbeat hats called claps**, found by the network itself (below).
+
+### The labels
+
+31 tracks, 3.4 hours, 68,806 hits.
+
+| kicks found, of 18,185 in the answer keys | |
+|---|---|
+| our labels (drum stem) | **99.6%** |
+| ADTOF, drum stem | 99.1% |
+| ADTOF, the full mix | 98.7% |
+| tactus as it is, live, on the mix | **25%** |
+
+### tactus as it is (`baseline.py`)
+
+The kick is not the worst of it. **The beat is.** On most tracks tactus's
+beat is on the grid only 30-50% of the time, and on some it is locked half
+a beat late:
+
+- On Deck: 94% of its beats on the "&";
+- Percolator: 42%.
+
+The tempo is right; the *phase* is wrong. Its beat is steered by its
+low-band onsets, and in a mix the bassline is in the low band, on the
+offbeat. This is the morning's finding on Drivin Me Crazy, now on 31 tracks.
+
+### The first networks
+
+**The test.** Whole tracks are held out: every fifth by a hash of its name,
+7 of the 31. The network never hears their kits, as tactus will not hear a
+DJ's next record. The scores:
+
+- **Precision:** of the hits it called kick, how many were.
+- **Recall:** of the kicks, how many it called.
+- **F1:** a single score balancing the two.
+
+**The network** (`trial.py`) is a small convolutional network:
+
+- 34,000 weights;
+- about 4 million multiply-adds a call;
+- 0.33 ms on one CPU thread, so 7% of a core if run every 5 ms.
+
+Three layers of filters slide over the mix's spectrogram looking for local
+shapes (an attack's edge, a band of noise, a low thump), then two small
+layers weigh what they found into four answers: kick, clap, hat, perc.
+
+**How many milliseconds of a hit does it need?** It gets the 70 ms before
+the hit and L ms of it, nothing later, so it could run live, L ms late.
+It is told where the hit is. Hits from held-out tracks, round 2's labels at
+20 and 30 ms:
+
+| ms of the hit heard | 5 | 10 | 15 | 20 | 30 | 40 | 60 |
+|---|---|---|---|---|---|---|---|
+| kick F1 | 0.51 | 0.74 | 0.87 | 0.94 | 0.96 | 0.97 | 0.97 |
+| answer-key kicks named | 55% | 86% | 98% | 99% | 99% | 99% | 100% |
+| bassline notes called kick | 8.6% | 7.2% | 2.2% | 1.3% | 0.4% | 0.5% | 0.8% |
+| hat F1 | 0.49 | 0.65 | 0.73 | **0.88** | 0.87 | | |
+| clap F1 | 0.39 | 0.52 | 0.56 | 0.69 | 0.65 | | |
+
+The answer to the morning's question: **15-20 ms of the kick is enough**,
+and 30 ms is as good as it gets. A kick's first 5 ms is mostly its click,
+which a hat or a clap can also make. By 15 ms its body has begun.
+
+**The detector** (`detect.py`) is the same network run on every 5 ms frame,
+told nothing. It must find the hits too. It answers "did a kick start L ms
+ago?" Held out:
+
+| | kicks found | its kicks real | answer-key kicks | bassline notes called kick |
+|---|---|---|---|---|
+| 20 ms | 95.3% | 94.8% | 98.3% | 1.9% |
+| 30 ms | 95.2% | **98.9%** | **98.3%** | **0.4%** |
+
+### The beat (`lock.py`)
+
+Does that fix the beat? Each source of events goes through one simple
+tracker, so only the events differ. The tracker knows the tempo and, like a
+phase-locked loop:
+
+- it puts its beat where most of the last 8 seconds' events fall;
+- once locked, it corrects only nearby, and half of the way;
+- it holds through a breakdown;
+- it searches the whole beat again only on strong evidence elsewhere.
+
+Each rule came from a case that fooled a simpler tracker:
+
+- On Deck: a ghost kick on the last sixteenth, alone in a section;
+- Eastside Sunset: a syncopated kick it caught first;
+- Espacial Conexao: stray hits in a broken breakdown.
+
+| what steers the beat (7 held-out tracks) | beat right | on the offbeat |
+|---|---|---|
+| **the network's kicks (30 ms)** | **100%** | **0%** |
+| the network's kicks and claps | 97% | 0% |
+| tactus's low-band onsets, its steering today | 55% | 26% |
+| tactus's own beats today | 37% | 23% |
+
+**The network found the label fault itself.** In round 1, of hits labelled
+clap on the held-out tracks, the network called 51% hat. Those were groups
+on the "&" that ADTOF heard as hi-hat in every hit *and* as snare. A
+network trained on 24 other tracks had learned what everyone else's
+offbeat hat sounds like. The rule now says: a hi-hat vote in 90%+ of a
+group's hits, on the "&", is a hat. Hat F1 went from 0.74 to 0.88.
+
+**What is still weak.**
+
+- **Perc** (F1 about 0.3): it is everything left over, so its labels
+  disagree from track to track.
+- **Clap against perc and hat** (0.65-0.69): rims, snares, claps and
+  percussion shade into one another.
+
+That fits the user's thought: name the kick, clap and hat where the names
+are clear, and describe the rest by its physics. Brightness, noise, ring
+and low end are all in `labels.json` for every hit.
