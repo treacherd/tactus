@@ -538,7 +538,8 @@ time:
 1. what the network hears;
 2. the network;
 3. the beat steered by its kicks;
-4. the bench (done 2026-12-05: the drop mended; the ramp lag kept, below).
+4. the bench (done 2026-12-05: the drop mended; the ramp lag kept, below);
+5. half a beat out (looked into 2026-12-05: a candidate fix, not built, below).
 
 The full-library run comes after, on the GPU: its weights drop into the
 same code.
@@ -880,3 +881,97 @@ kicks. The breakdown's own drift is unchanged; only the drop is mended.
 
 tactus's 4 tests and scenelab's 7 pass. The beats on real tracks cannot
 change: the section layer only numbers bars and marks events.
+
+### 6.5 Half a beat out (2026-12-05, open)
+
+A first library network was trained while the labelling run went on: 108
+labelled library tracks, release-split (25 held out; `detect.py --split`).
+It names kicks better than the built-in one (on the held-out releases, 94.6%
+of its kicks real against 91.8%; found the same, 89.8%). Its beat was no
+better: the same on the held-out tracks (96-97% right), worse on three
+tracks it learnt from, each of them **half a beat out**. The built-in
+network stays until the full library network is compared (below, after the
+run).
+
+Terms first:
+- The **phase** is where in time the beat sits. Half a beat out means
+  every predicted beat lands on the **"&"**, the point halfway between
+  beats. In house that is where the open hat plays.
+- A loop is **bistable** on a track when two phases each look right to
+  it. It keeps whichever it locked to first, and a small change (a
+  different network, an earlier first kick) can tip it the other way.
+
+**Why the loop keeps its first phase.** The loop takes a hit within 0.18 of
+a beat of where it expects one, and ignores the rest. Only 8 strong hits in
+a row off the grid, with none on it between, make it start again (the
+relock streak, pll.hpp). Any hit on its grid resets that streak, even a
+clap at a quarter vote. So a loop locked on the "&" stays there while
+anything at all lands on the "&".
+
+**Where it happens.** In the labels, against Beat This!'s grid, on 260
+labelled tracks in tactus's range:
+
+- **Broken kicks: 16 tracks** have kicks on the "&" at least half as
+  often as on the beat. On Circuit Sensations 57% are on the "&" and 26%
+  on the beat; on Cyberfunk it is 41% and 44%. Kicks alone cannot choose.
+  On 13 of the 16 the labelled **claps sit on the beat** (79-99%), the
+  backbeat on 2 and 4, so the claps could choose.
+- **Offbeat "claps": 14 tracks** have the kick on the beat (75-100%) but
+  their labelled claps mostly on the "&": a snappy sound ADTOF hears as a
+  snare, playing every "&" (Another Try 78%, Sex Machine, Izzy Dizzy). A
+  network trained on those labels learns to call that sound a clap. Its
+  claps then hold a loop that slips onto the "&" there. That is what the
+  first library network did to Another Try (built-in 92% right, library
+  42%: 53% offbeat).
+
+**Why the labels cannot simply be fixed.** The network hears 12 frames,
+about 60 ms, around a hit. It cannot know where in the beat a hit falls.
+Naming a sound "clap" on one track and "perc" on another, by where it
+plays, would teach it a contradiction. Where a clap plays is for the loop
+to judge.
+
+**The candidate: a phase check over the last 8 bars.** Each bar, weigh the
+evidence for the loop's phase against half a beat over:
+- kicks on the beat, at a full vote;
+- **backbeat claps**: claps with another clap two beats away and none one
+  beat away. A clap on 2 and 4 passes. A clap on every "&" or every beat
+  does not, and neither does a roll.
+
+The loop would move half a beat when the other side has twice the evidence
+(and 8 hits' worth at least). A study in Python (`train/phase_study.py`)
+took the built-in network's hits on 263 tracks, sliding the 8 bars along
+each one, and asked how often that check would choose right, choose wrong,
+or stay undecided (and so keep the loop where it is):
+
+| what votes, with the kicks | windows right | WRONG | undecided |
+|---|---|---|---|
+| all claps at a quarter (what steers now) | 82.8% | 0.44% | 16.7% |
+| + hats on the "&" at a quarter | 87.2% | 0.38% | 12.4% |
+| backbeat claps x1 | 89.4% | 0.42% | 10.2% |
+| backbeat claps x2 | 91.8% | 0.55% | 7.6% |
+| backbeat claps x1 + hats on the "&" at a quarter | 90.5% | 0.37% | 9.1% |
+
+On the broken-kick tracks the backbeat claps turn undecided into right
+(x2): Mosh 2 0 -> 99% of its windows, Your Time 3 -> 98%, Hold Up 0 -> 76%,
+Taxi Drivers 0 -> 96%. And the offbeat "claps" of Another Try and Sex
+Machine drop out by themselves, being one beat apart.
+
+**Why it is not built.** The wrong windows are not spread thin; they sit on
+two tracks.
+- **Circuit Sensations**: 24-37% of its windows choose the "&". The network
+  calls its open hats claps too (576 "claps" against 202 labelled). So a
+  real backbeat clap usually has a "clap" one beat away, few pass the
+  test, and the offbeat kicks win. Today's loop gets this track right by
+  its first lock. The check would make it reliably wrong.
+- **Somesan, Unde e colegu**: about 43% wrong whatever votes. Its kicks
+  are 57% on the "&" and its claps split evenly, so Beat This!'s grid
+  may be the one that is half a beat out. Only the ear can say.
+
+Today's loop gets most broken-kick tracks right on its first lock. The
+check would decide those tracks for good, at the cost of these two. It
+waits for better clap naming, and is worth trying again with the full
+library network: open hats must stop being called claps.
+
+Questions for the ear: is Another Try's sound on the "&" a clap? Where is
+Somesan's beat?
+
