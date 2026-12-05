@@ -7,8 +7,10 @@ answer key of kicks and scored.
 Run it outside Claude Code's sandbox: the GPU is hidden inside it.
 
 Each track gets a folder, OUT/<name>-<id>/, the id the first 8 characters of
-the file's SHA-1, so the same track filed twice (an album folder and a mood
-folder) is done once. Every step is skipped when its output is already
+the file's SHA-1, so the same file filed twice (an album folder and a mood
+folder) is done once; and once decoded, a track whose AUDIO is another's
+(the same track tagged differently) is dropped, so no track can be both
+learned from and tested on. Every step is skipped when its output is already
 there, so a run can be stopped and started again. A step that fails is
 logged in the track's log.txt and marked in OUT/index.json, and the run goes
 on to the next track; the run ends non-zero if any failed.
@@ -25,6 +27,7 @@ import argparse
 import hashlib
 import json
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -65,11 +68,26 @@ def sha1(p: Path) -> str:
     return h.hexdigest()
 
 
-def run_track(src: Path, d: Path, entry: dict) -> bool:
+def audio_id(wav: Path) -> str:
+    """The decoded audio's own hash. The same track filed twice with
+    different tags has different file bytes (and SHA-1) but the same
+    samples: on the pilot, Eva Lansberg's EP was in twice."""
+    import soundfile as sf
+    x, _ = sf.read(wav, dtype="int32")
+    return hashlib.sha1(x.tobytes()).hexdigest()
+
+
+def run_track(src: Path, d: Path, key: str, entry: dict, by_audio: dict) -> bool:
     d.mkdir(parents=True, exist_ok=True)
     entry.setdefault("seconds", {})
     with open(d / "log.txt", "a") as log:
         for name, done, cmd in steps(src, d):
+            if name == "separate" and "audio" not in entry:     # decoded: is it a track already done?
+                entry["audio"] = audio_id(d / "mix.wav")
+                owner = by_audio.setdefault(entry["audio"], key)
+                if owner != key:
+                    entry["status"] = f"duplicate of {owner}"
+                    return True
             if (d / done).exists():
                 continue
             log.write(f"\n== {name}: {' '.join(cmd)}\n")
@@ -97,6 +115,22 @@ def main() -> None:
     idx_file = out / "index.json"
     index = json.loads(idx_file.read_text()) if idx_file.exists() else {"tracks": {}, "duplicates": {}}
     by_hash = {e["sha1"]: k for k, e in index["tracks"].items()}
+    # every decoded track's audio id; a track already done whose audio is
+    # another's (filed twice, tagged differently) is removed
+    by_audio = {}
+    for k in sorted(index["tracks"]):
+        e = index["tracks"][k]
+        if "audio" not in e and (out / k / "mix.wav").exists():
+            e["audio"] = audio_id(out / k / "mix.wav")
+        if "audio" in e:
+            owner = by_audio.setdefault(e["audio"], k)
+            if owner != k:
+                index["duplicates"][e["source"]] = owner
+                by_hash[e["sha1"]] = owner
+                del index["tracks"][k]
+                shutil.rmtree(out / k, ignore_errors=True)
+                print(f"same audio as {owner}: {e['source']} (removed)", flush=True)
+    idx_file.write_text(json.dumps(index, indent=1) + "\n")
     seen, failed = {}, 0
     redo = [x for x in a.redo.split(",") if x]
     if redo:
@@ -144,10 +178,18 @@ def main() -> None:
             if entry.get("status") == "done":
                 continue
             t = time.perf_counter()
-            ok = run_track(p, out / key, entry)
+            ok = run_track(p, out / key, key, entry, by_audio)
             failed += not ok
+            if entry["status"].startswith("duplicate of"):
+                owner = entry["status"].split()[-1]
+                index["duplicates"][rel] = owner
+                del index["tracks"][key]
+                shutil.rmtree(out / key)
+                by_hash[h] = owner
+                print(f"same audio as {owner}: {rel}", flush=True)
+            else:
+                print(f"{entry['status']:8s} {key} ({time.perf_counter() - t:.0f} s)", flush=True)
             idx_file.write_text(json.dumps(index, indent=1) + "\n")
-            print(f"{entry['status']:8s} {key} ({time.perf_counter() - t:.0f} s)", flush=True)
         done = sum(e.get("status") == "done" for e in index["tracks"].values())
         if pending == 0 and time.time() - last_new > a.watch * 60:
             break

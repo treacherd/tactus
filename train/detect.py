@@ -1,33 +1,38 @@
-"""detect.py -- a kick DETECTOR on the full mix, as tactus would run it: every
-5 ms, from what it has heard so far, "did a kick start L ms ago?". No list
-of onsets given -- it finds them.
+"""detect.py -- a DETECTOR on the full mix, as tactus would run it: every
+5 ms, from what it has heard so far, "did a kick (a clap, a hat, a perc)
+start L ms ago?". No list of onsets given -- it finds them.
 
     software/tactus/train/py detect.py [OUT] [--looks 10,20,30] [--epochs 12]
 
 Run it outside Claude Code's sandbox (the GPU). Reads trial.py's cached
 features (data/trial/cache, made there if missing); results to
-data/trial/detect.json.
+data/trial/detect.json, its hits on the held-out tracks to
+data/trial/detect_hits.json (lock.py reads them).
 
 Why this as well as trial.py: on the pilot tactus's beat sits on the grid
 only 30-50% of the time on most tracks, and on some is locked half a beat
 late, on the bassline's offbeat (baseline.py). Its beat is steered by its
 low-band onsets, and in a full mix the bass is there too. Kicks found
-reliably in the mix are what the beat should lock to.
+reliably in the mix are what the beat should lock to -- and claps (on 2
+and 4) and hats (on the "&") settle the beat where the kick alone cannot
+(Mosh 2: kicks on 1 and 3 and as many on the "&"s).
 
-TARGETS. Frame by frame: 1 where a labelled kick (labels.py, named kick in
-a group or on its own) started L ms before the frame's end, 0 elsewhere.
-Near a hit whose kick answer is unknown (in no group and not named alone)
-the frames are left out of the loss: unknown, not "no".
+TARGETS. Frame by frame, one answer per name: 1 where a hit so named
+(labels.py) started L ms before the frame's end, 0 elsewhere. Near a hit
+whose answer for that name is unknown (in no group and not named alone)
+that name's frames are left out of the loss: unknown, not "no".
 
-TRAINING draws frames, not hits: every kick frame (and the frames either
-side, the timing jitter a live detector has), every frame at another hit or
-a bassline note (the hard "no"s), and as many random frames again.
+TRAINING draws frames, not hits: every hit's frame (and the frames either
+side, the timing jitter a live detector has, at half a yes), every frame
+at another hit or a bassline note (the hard "no"s), and as many random
+frames again.
 
 THE TEST, on whole held-out tracks (the same as trial.py's): the network
-over every frame, peaks over 0.5 at least 100 ms apart are its kicks;
-against the labels' kicks and the answer key's, within 25 ms once a constant
-offset is removed: recall (kicks found), precision (its kicks that are
-real), and how many bassline notes it called kick.
+over every frame; for each name, peaks over 0.5 at least 100 ms apart (50
+for hats and perc) are its hits; against the labels' hits of that name
+within 25 ms, once a constant offset is removed: recall (found), precision
+(real); and for the kick, the answer key's kicks found and bassline notes
+called kick.
 """
 
 import argparse
@@ -46,53 +51,63 @@ from labels import find_onsets, load_mono  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 K = trial.K
+NAMES = trial.NAMES                    # kick, clap, hat, perc
+GAP = {"kick": 20, "clap": 20, "hat": 10, "perc": 10}   # frames between two hits of a name
+
+
+def has(h: dict, n: str) -> bool:
+    return n in ["hat" if x == "ohat" else x for x in h.get("names", [])]
+
+
+def unknown(h: dict, n: str) -> bool:
+    return h["group"] < 0 and n not in h.get("known", [])
 
 
 def track_frames(f: dict, hits: list, look: float):
-    """Per frame: target and loss mask; and the frames to train on."""
+    """Per frame and name: target and loss mask; and the frames to train on."""
     n = f["M"].shape[1]
-    y = np.zeros(n, np.float32)
-    m = np.ones(n, np.float32)
-    kick_t = np.array([h["t"] for h in hits if "kick" in h.get("names", [])])
-    unknown_t = np.array([h["t"] for h in hits if h["group"] < 0 and not h.get("known")])
-    other_t = np.array([h["t"] for h in hits if "kick" not in h.get("names", [])])
-    for t in unknown_t:                        # unknown: out of the loss, a frame either side
-        e = trial.end_frame(np.array([t]), look)[0]
-        m[max(0, e - 2): e + 3] = 0
-    ek = trial.end_frame(kick_t, look)
-    ek = ek[(ek >= K) & (ek < n - 1)]
-    y[ek] = 1.0
-    m[ek] = 1.0
-    for dd in (-1, 1):                         # a frame early or late: half a yes, not a no
-        y[ek + dd] = np.maximum(y[ek + dd], 0.5)
-        m[ek + dd] = 1.0
-    hard = np.concatenate([trial.end_frame(other_t, look), trial.end_frame(f["bass_t"], look)])
+    y = np.zeros((n, len(NAMES)), np.float32)
+    m = np.ones((n, len(NAMES)), np.float32)
+    pos_all = []
+    for j, nm in enumerate(NAMES):
+        for e in trial.end_frame(np.array([h["t"] for h in hits if unknown(h, nm)]), look):
+            m[max(0, e - 2): e + 3, j] = 0
+        ek = trial.end_frame(np.array([h["t"] for h in hits if has(h, nm)]), look)
+        ek = ek[(ek >= K) & (ek < n - 1)]
+        for dd, v in ((-1, 0.5), (1, 0.5), (0, 1.0)):
+            y[ek + dd, j] = np.maximum(y[ek + dd, j], v)
+            m[ek + dd, j] = 1.0
+        pos_all.append(np.concatenate([ek - 1, ek, ek + 1]))
+    pos = np.concatenate(pos_all)
+    other = trial.end_frame(np.array([h["t"] for h in hits]), look)
+    hard = np.concatenate([other, trial.end_frame(f["bass_t"], look)])
     hard = hard[(hard >= K) & (hard < n)]
-    pos = np.concatenate([ek - 1, ek, ek + 1])
     rand = np.random.default_rng(0).integers(K, n, size=len(pos) + len(hard))
-    pick = np.unique(np.concatenate([pos, hard, rand]))
-    return y, m, pick
+    return y, m, np.unique(np.concatenate([pos, hard, rand]))
 
 
 def peaks(p: np.ndarray, thr: float = 0.5, gap: int = 20) -> np.ndarray:
     """Local maxima over thr, at least gap frames apart (the larger kept)."""
     c = np.where((p[1:-1] >= thr) & (p[1:-1] >= p[:-2]) & (p[1:-1] > p[2:]))[0] + 1
+    taken = np.zeros(len(p), bool)
     keep = []
     for i in c[np.argsort(-p[c])]:
-        if all(abs(i - j) >= gap for j in keep):
+        if not taken[max(0, i - gap + 1): i + gap].any():
             keep.append(i)
+            taken[i] = True
     return np.array(sorted(keep), dtype=np.int64)
 
 
-def match(found: np.ndarray, ref: np.ndarray, win: float = 0.025):
+def offset(found: np.ndarray, ref: np.ndarray) -> float:
     if not len(found) or not len(ref):
-        return 0, 0.0
+        return 0.0
     d = np.array([found[np.argmin(np.abs(found - r))] - r for r in ref])
     d = d[np.abs(d) <= 0.05]
-    sh = float(np.median(d)) if len(d) else 0.0
-    f = found - sh
-    hit = sum(np.min(np.abs(f - r)) <= win for r in ref)
-    return int(hit), sh
+    return float(np.median(d)) if len(d) else 0.0
+
+
+def near(ts: np.ndarray, t: float, win: float = 0.025) -> bool:
+    return bool(len(ts)) and bool(np.min(np.abs(ts - t)) <= win)
 
 
 def main() -> None:
@@ -123,6 +138,7 @@ def main() -> None:
     print(f"{len(keys)} tracks ({len(train)} to learn from, {len(test)} held out)", flush=True)
 
     results = {"test": test, "looks": {}}
+    found_all = {}
     for look in [float(v) for v in a.looks.split(",")]:
         torch.manual_seed(0)
         np.random.seed(0)
@@ -134,10 +150,10 @@ def main() -> None:
         M = np.concatenate(Ms, 1).astype(np.float32)
         mu, sd = float(M.mean()), float(M.std())
         M_t = torch.from_numpy((M - mu) / sd).to(dev)
+        del M
         Y_t, Mk_t = torch.from_numpy(np.concatenate(Y)).to(dev), torch.from_numpy(np.concatenate(Mk)).to(dev)
         E = np.concatenate(E)
-        net = nn.Sequential(trial.Net().conv, nn.Flatten(), nn.Linear(32 * 8, 64), nn.ReLU(), nn.Dropout(0.2),
-                            nn.Linear(64, 1)).to(dev)
+        net = trial.Net().to(dev)
         opt = torch.optim.AdamW(net.parameters(), lr=2e-3, weight_decay=1e-4)
         steps = a.epochs * (len(E) // 512 + 1)
         sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=3e-3, total_steps=steps)
@@ -148,46 +164,55 @@ def main() -> None:
             perm = np.random.permutation(len(E))
             for i in range(0, len(perm), 512):
                 e = torch.from_numpy(E[perm[i: i + 512]]).to(dev)
-                loss = (lossf(net(trial.patches(M_t, e)[:, None]).squeeze(1), Y_t[e]) * Mk_t[e]).sum() / Mk_t[e].sum().clamp(min=1)
+                loss = (lossf(net(trial.patches(M_t, e)), Y_t[e]) * Mk_t[e]).sum() / Mk_t[e].sum().clamp(min=1)
                 opt.zero_grad(); loss.backward(); opt.step(); sched.step()
         net.eval()
-        r = {"tracks": {}}
-        tot = {"labels": 0, "labels_found": 0, "key": 0, "key_found": 0, "found": 0, "found_real": 0, "bass": 0, "bass_kick": 0}
+        tot = {nm: {"labels": 0, "found_of_labels": 0, "found": 0, "real": 0} for nm in NAMES}
+        tot["kick"].update({"key": 0, "key_found": 0, "bass": 0, "bass_kick": 0})
+        per_track = {}
         for k in test:
             f = tracks[k]
             Mt = torch.from_numpy((f["M"].astype(np.float32) - mu) / sd).to(dev)
             ends = np.arange(K, f["M"].shape[1])
             with torch.no_grad():
-                p = np.concatenate([torch.sigmoid(net(trial.patches(Mt, torch.from_numpy(ends[i: i + 4096]).to(dev))[:, None])).squeeze(1).cpu().numpy()
+                p = np.concatenate([torch.sigmoid(net(trial.patches(Mt, torch.from_numpy(ends[i: i + 4096]).to(dev)))).cpu().numpy()
                                     for i in range(0, len(ends), 4096)])
-            prob = np.zeros(f["M"].shape[1]); prob[ends] = p
-            pk = peaks(prob)
-            # a frame's END is "now"; the kick started L ms before it
-            t_found = (pk * trial.HOP + trial.NFFT) / trial.SR - look / 1000
-            lab_k = np.array([h["t"] for h in hits[k] if "kick" in h.get("names", [])])
-            unknown = np.array([h["t"] for h in hits[k] if h["group"] < 0 and not h.get("known")])
-            n_lab, sh = match(t_found, lab_k)
-            n_key, _ = match(t_found, f["key"])
-            tf = t_found - sh
-            real = [np.min(np.abs(lab_k - t)) <= 0.025 if len(lab_k) else False for t in tf]
-            unk = [len(unknown) and np.min(np.abs(unknown - t)) <= 0.025 for t in tf]
-            judged = [r_ for r_, u in zip(real, unk) if r_ or not u]   # a found kick at an unknown hit is not judged
-            bass = f["bass_t"][[len(lab_k) == 0 or np.min(np.abs(lab_k - t)) > 0.03 for t in f["bass_t"]]]
-            bk = sum(np.min(np.abs(tf - t)) <= 0.025 for t in bass) if len(tf) and len(bass) else 0
-            row = {"labels": len(lab_k), "labels_found": n_lab, "key": len(f["key"]), "key_found": n_key,
-                   "found": len(judged), "found_real": int(sum(judged)), "bass": int(len(bass)), "bass_kick": int(bk)}
-            r["tracks"][k] = row
-            for kk in tot:
-                tot[kk] += row[kk]
-        r["total"] = tot
-        r["seconds"] = round(time.perf_counter() - t0, 1)
-        results["looks"][str(int(look))] = r
+            prob = np.zeros((f["M"].shape[1], len(NAMES)))
+            prob[ends] = p
+            row = {}
+            for j, nm in enumerate(NAMES):
+                pk = peaks(prob[:, j], gap=GAP[nm])
+                t_found = (pk * trial.HOP + trial.NFFT) / trial.SR - look / 1000   # the frame's end is "now"
+                lab = np.array([h["t"] for h in hits[k] if has(h, nm)])
+                unk = np.array([h["t"] for h in hits[k] if unknown(h, nm)])
+                tf = t_found - offset(t_found, lab)
+                judged = [t for t in tf if near(lab, t) or not near(unk, t)]   # a find at an unknown hit is not judged
+                r = {"labels": len(lab), "found_of_labels": int(sum(near(tf, t) for t in lab)),
+                     "found": len(judged), "real": int(sum(near(lab, t) for t in judged))}
+                if nm == "kick":
+                    key = f["key"]
+                    r["key"] = len(key)
+                    r["key_found"] = int(sum(near(t_found - offset(t_found, key), t) for t in key))
+                    bass = np.array([t for t in f["bass_t"] if not near(lab, t, 0.03)])
+                    r["bass"], r["bass_kick"] = len(bass), int(sum(near(tf, t) for t in bass))
+                for kk in r:
+                    tot[nm][kk] += r[kk]
+                row[nm] = r
+                found_all.setdefault(str(int(look)), {}).setdefault(k, {})[nm] = [round(float(t), 4) for t in tf]
+            per_track[k] = row
         pc = lambda a_, b_: f"{a_ / b_:.1%}" if b_ else "-"
-        print(f"look {look:3.0f} ms: labelled kicks found {pc(tot['labels_found'], tot['labels'])}, "
-              f"answer-key kicks found {pc(tot['key_found'], tot['key'])}, its kicks real {pc(tot['found_real'], tot['found'])}, "
-              f"bassline notes called kick {pc(tot['bass_kick'], tot['bass'])} ({r['seconds']:.0f} s)", flush=True)
-        torch.save({"state": net.state_dict(), "mu": mu, "sd": sd, "look_ms": look}, res_dir / f"detect_{int(look)}ms.pt")
+        r = {"total": tot, "tracks": per_track, "seconds": round(time.perf_counter() - t0, 1)}
+        results["looks"][str(int(look))] = r
+        print(f"look {look:3.0f} ms ({r['seconds']:.0f} s):", flush=True)
+        for nm in NAMES:
+            t = tot[nm]
+            extra = (f"; answer-key kicks found {pc(t['key_found'], t['key'])}, bassline notes called kick {pc(t['bass_kick'], t['bass'])}"
+                     if nm == "kick" else "")
+            print(f"  {nm:5s}: found {pc(t['found_of_labels'], t['labels'])} of {t['labels']}, its hits real {pc(t['real'], t['found'])}{extra}", flush=True)
+        torch.save({"state": net.state_dict(), "mu": mu, "sd": sd, "look_ms": look, "names": NAMES}, res_dir / f"detect_{int(look)}ms.pt")
+        del M_t
     (res_dir / "detect.json").write_text(json.dumps(results, indent=1) + "\n")
+    (res_dir / "detect_hits.json").write_text(json.dumps(found_all) + "\n")
 
 
 if __name__ == "__main__":
