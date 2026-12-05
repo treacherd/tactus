@@ -22,7 +22,8 @@ TARGETS. Frame by frame, one answer per name: 1 where a hit so named
 whose answer for that name is unknown (in no group and not named alone)
 that name's frames are left out of the loss: unknown, not "no".
 
-TRAINING draws frames, not hits: every hit's frame (and the frames either
+TRAINING draws frames, not hits (with --gain-db, each one's level shifted
+at random, as tactus's running level can sit a few dB off): every hit's frame (and the frames either
 side, the timing jitter a live detector has, at half a yes), every frame
 at another hit or a bassline note (the hard "no"s), and as many random
 frames again.
@@ -117,6 +118,8 @@ def main() -> None:
     ap.add_argument("--epochs", type=int, default=12)
     ap.add_argument("--device", default="mps")
     ap.add_argument("--fold", type=int, default=0, help="which fifth of the tracks to hold out (0-4)")
+    ap.add_argument("--gain-db", type=float, default=0.0,
+                    help="shift each training example's level by up to this many dB, either way (0: none)")
     a = ap.parse_args()
     out, dev = Path(a.out), torch.device(a.device)
     if a.device == "mps" and not torch.backends.mps.is_available():
@@ -165,7 +168,10 @@ def main() -> None:
             perm = np.random.permutation(len(E))
             for i in range(0, len(perm), 512):
                 e = torch.from_numpy(E[perm[i: i + 512]]).to(dev)
-                loss = (lossf(net(trial.patches(M_t, e)), Y_t[e]) * Mk_t[e]).sum() / Mk_t[e].sum().clamp(min=1)
+                x = trial.patches(M_t, e)
+                if a.gain_db:   # the same patch heard a few dB louder or quieter: the level is not the hit
+                    x = x + (torch.rand(len(e), 1, 1, device=dev) * 2 - 1) * (a.gain_db / sd)
+                loss = (lossf(net(x), Y_t[e]) * Mk_t[e]).sum() / Mk_t[e].sum().clamp(min=1)
                 opt.zero_grad(); loss.backward(); opt.step(); sched.step()
         net.eval()
         tot = {nm: {"labels": 0, "found_of_labels": 0, "found": 0, "real": 0} for nm in NAMES}

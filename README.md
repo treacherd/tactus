@@ -27,7 +27,8 @@ The design, the reasoning and what comes next are in
 ```
 cmake -S tactus -B software/tactus/build -DCMAKE_BUILD_TYPE=Release
 cmake --build software/tactus/build
-ctest --test-dir software/tactus/build        # the detector on a groove; process() never allocates
+ctest --test-dir software/tactus/build        # the detector on a groove; process() never allocates;
+                                              # the network's input and the network on their own
 ```
 
 This builds:
@@ -70,6 +71,8 @@ software/tactus/build/tactus file some.wav --state    # + the state every 10 ms
 software/tactus/build/tactus live --list              # input devices
 software/tactus/build/tactus live --device clarett --channels 1,2 [--state]
 software/tactus/build/tactus live --from some.wav     # a file in real time, through the live path
+software/tactus/build/tactus mel some.wav out.f32     # the trained network's input, 64 bands every 5 ms
+software/tactus/build/tactus net some.wav out.f32     # its answers every frame (kick, clap, hat, perc)
 ```
 
 `live` runs the detector on the audio thread, exactly as a program would.
@@ -133,12 +136,16 @@ src/tactus.hpp    the library's whole interface: Detector, Event, State, Config
 src/frontend.*    spectrum every 10 ms, three bands, onsets, envelopes
 src/pll.*         the beat: a phase-locked loop (audio_dmx's, ported, + an integral term)
 src/tactus.cpp    the detector: onsets steer the beat; fusion into the four classes
+src/mel.*         the trained network's input: log-mel, 64 bands every 5 ms, the level evened
+src/hitnet.*      the trained network (kick, clap, hat, perc); hitnet_weights.cpp is GENERATED
+                  by train/export.py (docs/training_notes.md, step 6)
 src/ring.hpp      the fixed-size queues events are held in
 src/wav.*         WAV reading                                   } the command's,
 src/io.*          MP3/FLAC and live input, through miniaudio    } not the library's
 src/spsc.hpp      the audio thread -> printing thread queue     }
 src/main.cpp      the tactus command
-tests/            test_detector (a groove), test_realtime (no allocation, buffers, stereo)
+tests/            test_detector (a groove), test_realtime (no allocation, buffers, stereo),
+                  test_mel, test_hitnet (the network's input and the network on their own)
 bench/            synth.py, score.py; out/ is gitignored
 docs/plan.md      the design, the questions it answers, the phases
 ```

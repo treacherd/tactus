@@ -599,3 +599,76 @@ checks the C++ on its own:
 
    The networks are retrained on this running level, so training and
    tactus agree by construction.
+
+### 6.2 The network, in tactus (`src/hitnet.hpp`, 2026-12-05)
+
+**Retrained on what tactus hears.** The step 5 detector learned from
+pictures levelled by the whole track. Retrained on 6.1's running level (a
+30 s average), it was 1-2 points worse on kicks. Two tracks carried the
+difference, for two different reasons:
+
+- **Protobop** missed more kicks, spread evenly through the track, where
+  the two levels agree to half a dB. That is not the level. It is how much
+  one training run differs from the next, which a 7-track test shows.
+- **Espacial Conexao** gained 43 false kicks, all in its breakdown. There
+  the 30 s average fell 5.8 dB, which lifted the breakdown's low sounds
+  until they looked like kicks. That *is* the level, and it is exactly what
+  derails the beat (Nobody Move's error in step 5).
+
+Teaching the network to ignore level did not help. Shifting every training
+example by up to ±6 dB made it worse on Espacial (86% real): loudness is
+part of what tells a kick from a low tom.
+
+**The fix: follow the track's *loud* level, not its average.** The last 3
+seconds' power; the level follows it up within about 10 s and down by at
+most 2 dB a minute. The breakdown now moves it 0.8 dB rather than 5.8.
+tactus already judges band loudness this way. Retrained on it:
+
+| detector, 30 ms, held-out tracks | kicks found | kicks real | answer-key kicks | bassline called kick |
+|---|---|---|---|---|
+| step 5, whole-track level | 95.2% | 98.9% | 98.3% | 0.4% |
+| running level (30 s average) | 93.6% | 97.7% | 96.7% | 0.9% |
+| running level, ±6 dB in training | 93.0% | 96.7% | 96.0% | 1.6% |
+| **loud level (tactus now)** | **94.2%** | **98.8%** | **97.3%** | **0.4%** |
+
+Claps (66% found, 65% real) and perc (19%, 36%) came out a little better
+than step 5's; hats were the same.
+
+**Into C++.** `train/export.py` writes the trained weights into tactus. It
+first **folds** each batch normalisation into the convolution before it.
+In training, batch normalisation evens out a layer's outputs by their mean
+and spread over the data, then scales and shifts them by two learned
+numbers. Once trained those are constants, so they can be multiplied into
+the convolution's weights and bias: one step fewer, the same answers.
+
+The 33,934 numbers go two places:
+
+- into `src/hitnet_weights.cpp`, built into tactus, so a program that links
+  it (scenelab) needs no file;
+- into a `.bin` file that `HitNet::load()` reads, for trying other weights
+  without rebuilding.
+
+`py export.py check` runs tactus's C++ (front end and network, frame by
+frame, as live) against PyTorch:
+
+| check | result |
+|---|---|
+| tactus against PyTorch, 7 held-out tracks, every frame of 90 s each | largest difference in any answer 0.00007 |
+| tactus alone, whole held-out tracks, 44.1 kHz | kicks 94.2% found, 98.8% real: the training's own score |
+| the same audio resampled to 48 kHz | 94.6% found, 98.6% real |
+
+So **48 kHz costs nothing**: the Clarett's rate is fine as it is.
+
+**Speed.** The first C++ took 0.74 ms a run, 15% of a core at a run every
+5 ms. Most of that was memory traffic, not arithmetic: each multiply re-read
+and re-wrote its output. Summing each output row in registers and storing
+it once brought it to **0.19 ms, under 4% of a core** (PyTorch: 0.33 ms),
+with every answer bit-for-bit the same.
+
+`tests/test_hitnet.cpp` checks the C++ on its own:
+
+- the built-in weights load;
+- each of 18 synthetic kicks is heard, 30 ms late;
+- quiet is never called a kick;
+- a file that is not a network is refused, and the weights stay;
+- it never allocates.

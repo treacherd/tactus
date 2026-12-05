@@ -5,7 +5,7 @@ src/mel.hpp, and the check that the two agree.
 
 mel_frames(x, sr) is the network's input: a log-mel spectrogram, 64 bands
 from 30 Hz to 16 kHz, a frame every 5 ms looking at the last 23 ms, the level
-evened out by a RUNNING RMS (mel.hpp says why: live, the whole track's level
+evened out by the track's LOUD level as it goes (mel.hpp says why: live, the whole track's level
 is not known in advance). From step 6 on, training uses this, so what the
 network learns from is what tactus will give it.
 
@@ -16,7 +16,7 @@ check, on each pilot track DIR (default: three of them):
      and on the same audio resampled to 48 kHz;
   3. how close 48 kHz frames come to 44.1 kHz ones -- the window and hop keep
      their length in time, so they should be near, not equal;
-  4. how far the running level sits from the training's whole-track one.
+  4. how far the level it is evened by sits from the whole track's.
 """
 
 import json
@@ -71,9 +71,41 @@ def running_level(x: np.ndarray, sr: int) -> np.ndarray:
     return out
 
 
-def mel_frames(x: np.ndarray, sr: int, level: str = "running") -> np.ndarray:
-    """(frames, BANDS) dB. level "running" (tactus), "track" (the step 5
-    training: the whole track's RMS), or "none"."""
+SHORT_SECONDS, RISE_SECONDS, FALL_DB_PER_MIN = 3.0, 10.0, 2.0   # the "loud" level (loud_level)
+
+
+def loud_level(x: np.ndarray, sr: int) -> np.ndarray:
+    """Each frame's mean square to even the level by, following the track's
+    LOUD level rather than its average: the last SHORT_SECONDS' power (silence
+    left out), which the level follows up with a RISE_SECONDS time constant
+    and down by at most FALL_DB_PER_MIN -- so a breakdown lowers it a dB or
+    two, not five, and its low sounds are not lifted to look like kicks.
+    Starts at PRIOR_DB."""
+    hop, window, _ = sizes(sr)
+    n = 1 + (len(x) - window) // hop
+    ends = window + hop * np.arange(n)
+    starts = np.concatenate([[0], ends[:-1]])
+    c = np.concatenate([[0.0], np.cumsum(x.astype(np.float64) ** 2)])
+    ms = (c[ends] - c[starts]) / (ends - starts)
+    dt = hop / sr
+    a_short, a_rise, fall = 1 - np.exp(-dt / SHORT_SECONDS), 1 - np.exp(-dt / RISE_SECONDS), FALL_DB_PER_MIN / 60 * dt
+    short = 10 ** (PRIOR_DB / 10)
+    level = PRIOR_DB
+    out = np.empty(n)
+    for i in range(n):
+        if ms[i] >= SILENCE:
+            short += (ms[i] - short) * a_short
+        s_db = 10 * np.log10(short)
+        level = level + (s_db - level) * a_rise if s_db > level else max(s_db, level - fall)
+        out[i] = 10 ** (level / 10)
+    return out
+
+
+def mel_frames(x: np.ndarray, sr: int, level: str = "loud") -> np.ndarray:
+    """(frames, BANDS) dB. level "loud" (tactus: loud_level), "running" (a
+    30 s average, tried first: in a breakdown it fell 5.8 dB and the
+    breakdown's low sounds looked like kicks), "track" (the step 5 training:
+    the whole track's RMS), or "none"."""
     hop, window, nfft = sizes(sr)
     n = 1 + (len(x) - window) // hop
     w = hann(window)
@@ -84,6 +116,8 @@ def mel_frames(x: np.ndarray, sr: int, level: str = "running") -> np.ndarray:
     E = (P @ fb.T.astype(np.float64)) * scale
     if level == "running":
         gain = TARGET_POWER / running_level(x, sr)
+    elif level == "loud":
+        gain = TARGET_POWER / loud_level(x, sr)
     elif level == "track":
         gain = np.full(n, TARGET_POWER / (np.mean(x.astype(np.float64) ** 2) + 1e-18))
     else:
@@ -144,8 +178,8 @@ def check(dirs: list[Path]) -> None:
         j = np.clip(np.round((t44 * 48000 - w48_) / h48).astype(int), 0, len(P48) - 1)
         near = np.abs(t48[j] - t44) < 0.0006
         print("  3. 48 kHz against 44.1 kHz, the nearest frame (<0.6 ms apart):", compare(P48[j][near], P44[near]))
-        off = 10 * np.log10(np.mean(x.astype(np.float64) ** 2) / running_level(x, sr))
-        print(f"  4. running level against the whole 90 s's: at 1 s {off[200]:+.1f} dB, 10 s {off[2000]:+.1f}, "
+        off = 10 * np.log10(np.mean(x.astype(np.float64) ** 2) / loud_level(x, sr))
+        print(f"  4. the loud level against the whole 90 s's: at 1 s {off[200]:+.1f} dB, 10 s {off[2000]:+.1f}, "
               f"30 s {off[6000]:+.1f}, 60 s {off[12000]:+.1f}, 89 s {off[-1]:+.1f}")
 
 

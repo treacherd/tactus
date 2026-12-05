@@ -56,11 +56,15 @@ import torch
 from torch import nn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import frontend  # noqa: E402
 from labels import SR, find_onsets, load_mono  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 NAMES = ["kick", "clap", "hat", "perc"]
 HOP, NFFT, MELS, K = 220, 1024, 64, 12
+# what the network hears: "loud" or "running", tactus's own frontend (src/mel.hpp, frontend.py: the level
+# evened as it goes, by the track's loud level or its 30 s average), from step 6 on; "track", step 5's (librosa, each track scaled by its whole level). The cache is per frontend
+FRONTEND = "loud"
 NEG_GAP = 0.03
 
 
@@ -72,15 +76,19 @@ def targets(names: list[str]) -> list[float]:
 def features(d: Path, cache: Path) -> dict:
     """The track's mel frames and its examples: (time, targets) and the
     answer key's kicks, cached."""
-    f = cache / f"{d.name}.npz"
+    f = cache / f"{d.name}.{FRONTEND}.npz"
     if f.exists() and f.stat().st_mtime > (d / "labels.json").stat().st_mtime and f.stat().st_mtime > (d / "kicks_ref.json").stat().st_mtime:
         z = np.load(f, allow_pickle=True)
         return {k: z[k] for k in z.files}
     x = load_mono(d / "mix.wav")
-    x = x * (0.1 / (np.sqrt(np.mean(x ** 2)) + 1e-9))
-    M = librosa.feature.melspectrogram(y=x, sr=SR, n_fft=NFFT, hop_length=HOP, n_mels=MELS, fmin=30, fmax=16000,
-                                       center=False, power=2.0)
-    M = (10 * np.log10(M + 1e-10)).astype(np.float16)
+    if FRONTEND == "track":                    # step 5: librosa, the whole track's level
+        xs = x * (0.1 / (np.sqrt(np.mean(x ** 2)) + 1e-9))
+        M = librosa.feature.melspectrogram(y=xs, sr=SR, n_fft=NFFT, hop_length=HOP, n_mels=MELS, fmin=30,
+                                           fmax=16000, center=False, power=2.0)
+        M = (10 * np.log10(M + 1e-10)).astype(np.float16)
+    else:                                      # step 6 on: tactus's own (frontend.py = src/mel.hpp)
+        M = frontend.mel_frames(x, SR, FRONTEND).T.astype(np.float16)
+    x = x * (0.1 / (np.sqrt(np.mean(x ** 2)) + 1e-9))   # for finding the mix's onsets, as before
     hits = json.loads((d / "labels.json").read_text())["hits"]
     t_all = np.array([h["t"] for h in hits])
     ts, ys, ms = [], [], []

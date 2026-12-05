@@ -14,9 +14,10 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr double kRefRate = 44100;    // the rate the network was trained at
 constexpr int kRefWindow = 1024;      // its window, samples
 constexpr double kFmin = 30, kFmax = 16000;
-constexpr double kLevelSeconds = 30;  // the running RMS's memory
-constexpr double kPriorDb = -10.6;    // where it starts: the pilot's median track, dBFS RMS...
-constexpr double kPriorSeconds = 10;  // ...counted as this many seconds already heard
+constexpr double kPriorDb = -10.6;    // where the level starts: the pilot's median track, dBFS RMS
+constexpr double kShortSeconds = 3;   // the last few seconds' power, which the level follows...
+constexpr double kRiseSeconds = 10;   // ...up, with this time constant...
+constexpr double kFallDbPerMin = 2;   // ...and down by at most this
 constexpr double kSilence = 1e-6;     // mean square below which a stretch is not counted (-60 dBFS)
 constexpr double kTargetPower = 0.01; // RMS 0.1, as the training's
 constexpr double kFloor = 1e-10;      // added before the log, as the training's
@@ -55,8 +56,12 @@ Mel::Mel(double sample_rate) : rate_(sample_rate) {
   periodic_sum_window(kRefWindow, nullptr, &ref_sumsq);
   scale_ = static_cast<float>((kRefWindow * ref_sumsq) / (nfft_ * sumsq));
 
-  level_ = std::pow(10.0, kPriorDb / 10);
-  level_updates_ = static_cast<long>(std::lround(kPriorSeconds * rate_ / hop_));
+  const double dt = hop_ / rate_;
+  short_ = std::pow(10.0, kPriorDb / 10);
+  level_db_ = kPriorDb;
+  a_short_ = 1 - std::exp(-dt / kShortSeconds);
+  a_rise_ = 1 - std::exp(-dt / kRiseSeconds);
+  fall_ = kFallDbPerMin / 60 * dt;
   ring_.assign(static_cast<size_t>(window_), 0.0f);
   next_end_ = window_;
   fft_.resize(static_cast<size_t>(nfft_));
@@ -95,7 +100,7 @@ Mel::Mel(double sample_rate) : rate_(sample_rate) {
 
 double Mel::time() const { return static_cast<double>(next_end_ - hop_) / rate_; }
 
-float Mel::level_db() const { return static_cast<float>(10 * std::log10(level_)); }
+float Mel::level_db() const { return static_cast<float>(level_db_); }
 
 size_t Mel::feed(const float* left, const float* right, size_t n) {
   ready_ = false;
@@ -117,16 +122,15 @@ size_t Mel::feed(const float* left, const float* right, size_t n) {
 }
 
 void Mel::analyse() {
-  // the running level: the samples since the last frame, unless silent
+  // the level: the last few seconds' power (the samples since the last
+  // frame, unless silent), followed up quickly and down slowly
   const double ms = new_count_ ? new_sumsq_ / static_cast<double>(new_count_) : 0;
   new_sumsq_ = 0;
   new_count_ = 0;
-  if (ms >= kSilence) {
-    ++level_updates_;
-    const double memory = kLevelSeconds * rate_ / hop_;
-    level_ += (ms - level_) / std::min(static_cast<double>(level_updates_), memory);
-  }
-  const float gain = static_cast<float>(kTargetPower / level_) * scale_;
+  if (ms >= kSilence) short_ += (ms - short_) * a_short_;
+  const double s_db = 10 * std::log10(short_);
+  level_db_ = s_db > level_db_ ? level_db_ + (s_db - level_db_) * a_rise_ : std::max(s_db, level_db_ - fall_);
+  const float gain = static_cast<float>(kTargetPower / std::pow(10.0, level_db_ / 10)) * scale_;
 
   // the window's samples, oldest first, into the FFT (zero-padded)
   for (int i = 0; i < window_; ++i) {

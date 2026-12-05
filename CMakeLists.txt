@@ -16,9 +16,15 @@ endif()
 
 # ── the detector, as a library any program links: pure signal processing,
 #    no audio device, no files, nothing that allocates in process() ──────────
-add_library(tactus_core STATIC src/tactus.cpp src/frontend.cpp src/pll.cpp src/mel.cpp)
+add_library(tactus_core STATIC src/tactus.cpp src/frontend.cpp src/pll.cpp src/mel.cpp
+            src/hitnet.cpp src/hitnet_weights.cpp)
 target_include_directories(tactus_core PUBLIC src)
 target_compile_options(tactus_core PRIVATE ${TACTUS_WARNINGS})
+# the network runs every 5 ms: its loops get the compiler's full effort
+# (vectorised, fused multiply-adds) whatever the build type
+if(NOT MSVC)
+  set_source_files_properties(src/hitnet.cpp PROPERTIES COMPILE_OPTIONS "-O3;-ffp-contract=fast")
+endif()
 
 # ── audio in for the command: files, and a live input device. A program
 #    that links tactus brings its own audio and needs none of this. Through
@@ -78,3 +84,7 @@ add_test(NAME realtime COMMAND test_realtime)
 add_executable(test_mel tests/test_mel.cpp)
 target_link_libraries(test_mel PRIVATE tactus_core)
 add_test(NAME mel COMMAND test_mel)
+# the trained network on its own: built-in weights, a kick heard, a bad file refused, no allocation
+add_executable(test_hitnet tests/test_hitnet.cpp)
+target_link_libraries(test_hitnet PRIVATE tactus_core)
+add_test(NAME hitnet COMMAND test_hitnet)

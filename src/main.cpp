@@ -10,7 +10,12 @@
 //   tactus mel IN OUT             the trained network's input (mel.hpp) for a
 //                                 file, as float32 frames of 64 bands, to check
 //                                 against the training's (train/frontend.py)
+//   tactus net IN OUT [--weights F] the trained network's answers (hitnet.hpp)
+//                                 every frame, as float32 kick, clap, hat,
+//                                 perc, to check against PyTorch
+//                                 (train/export.py)
 //   tactus version
+#include "hitnet.hpp"
 #include "io.hpp"
 #include "mel.hpp"
 #include "spsc.hpp"
@@ -38,6 +43,7 @@ void usage() {
                "       tactus live [--device NAME] [--channels L,R] [--seconds S] [--from FILE] [options]\n"
                "       tactus live --list\n"
                "       tactus mel IN OUT\n"
+               "       tactus net IN OUT [--weights FILE]\n"
                "       tactus version\n"
                "\n"
                "options: --state  --bpm MIN:MAX  --delay S  --tolerance S  --shift S\n"
@@ -225,6 +231,73 @@ int run_mel(int argc, char** argv) {
   return 0;
 }
 
+// ── net: the network's answers, frame by frame, for checking ──────────────
+
+int run_net(int argc, char** argv) {
+  if (argc != 4 && !(argc == 6 && std::strcmp(argv[4], "--weights") == 0)) {
+    usage();
+    return 2;
+  }
+  tactus::HitNet net;
+  std::string err;
+  if (argc == 6 && !net.load(argv[5], err)) {
+    std::fprintf(stderr, "tactus: %s\n", err.c_str());
+    return 1;
+  }
+  if (!net.ok()) {
+    std::fprintf(stderr, "tactus: no network\n");
+    return 1;
+  }
+  tactus::Audio audio;
+  if (!tactus::read_audio(argv[2], audio, err)) {
+    std::fprintf(stderr, "tactus: %s\n", err.c_str());
+    return 1;
+  }
+  std::FILE* out = std::fopen(argv[3], "wb");
+  if (!out) {
+    std::fprintf(stderr, "tactus: cannot write %s\n", argv[3]);
+    return 1;
+  }
+  constexpr int K = tactus::HitNet::kFrames, B = tactus::Mel::kBands;
+  tactus::Mel mel(audio.rate);
+  std::vector<float> ring(static_cast<size_t>(K) * B);  // the last K frames
+  const float* frames[K];
+  float answer[tactus::HitNet::kOutputs];
+  double took = 0, slowest = 0;
+  long runs = 0;
+  const float* right = audio.right_or_null();
+  const size_t block = 256;
+  bool ok = true;
+  for (size_t at = 0; ok && at < audio.frames(); at += block) {
+    const size_t n = std::min(block, audio.frames() - at);
+    for (size_t used = 0; ok && used < n;) {
+      used += mel.feed(audio.left.data() + at + used, right ? right + at + used : nullptr, n - used);
+      if (!mel.ready()) continue;
+      const long f = mel.frames() - 1;  // this frame's number
+      std::copy(mel.frame(), mel.frame() + B, ring.begin() + (f % K) * B);
+      std::fill(answer, answer + tactus::HitNet::kOutputs, 0.0f);
+      if (f >= K - 1) {
+        for (int i = 0; i < K; ++i) frames[i] = ring.data() + ((f - (K - 1) + i) % K) * B;  // oldest first
+        const auto t0 = std::chrono::steady_clock::now();
+        net.run(frames, answer);
+        const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+        took += us;
+        slowest = std::max(slowest, us);
+        ++runs;
+      }
+      ok = std::fwrite(answer, sizeof(float), tactus::HitNet::kOutputs, out) == tactus::HitNet::kOutputs;
+    }
+  }
+  std::fclose(out);
+  if (!ok) {
+    std::fprintf(stderr, "tactus: write failed\n");
+    return 1;
+  }
+  std::fprintf(stderr, "{\"rate\":%.0f,\"frames\":%ld,\"look_ms\":%.1f,\"us_per_run\":%.1f,\"us_slowest\":%.1f}\n",
+               audio.rate, mel.frames(), net.look_ms(), runs ? took / runs : 0.0, slowest);
+  return 0;
+}
+
 // ── live ─────────────────────────────────────────────────────────────────
 
 volatile std::sig_atomic_t g_stop = 0;
@@ -384,6 +457,7 @@ int main(int argc, char** argv) {
   if (argc >= 2 && std::strcmp(argv[1], "file") == 0) return run_file(argc, argv);
   if (argc >= 2 && std::strcmp(argv[1], "live") == 0) return run_live(argc, argv);
   if (argc >= 2 && std::strcmp(argv[1], "mel") == 0) return run_mel(argc, argv);
+  if (argc >= 2 && std::strcmp(argv[1], "net") == 0) return run_net(argc, argv);
   if (argc >= 2 && std::strcmp(argv[1], "version") == 0) {
     std::printf("tactus %s%s\n", kVersion, tactus::have_live_input() ? "" : " (no miniaudio: WAV only, no live)");
     return 0;

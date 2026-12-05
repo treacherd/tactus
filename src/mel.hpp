@@ -13,12 +13,14 @@
 //
 // The level is evened out as it goes: the step 5 training scaled each track
 // to an RMS of 0.1; live, the whole track is not known in advance, so the
-// signal is scaled by its RUNNING RMS instead, ignoring silence. It starts at
-// a typical track's (-10.6 dBFS, the pilot's median), counted as 10 s already
-// heard; is the mean of all it has heard until 30 s; then a 30 s moving
-// average (of power). In a DJ set the level carries over from track to track,
-// so a quiet intro is lifted only a little, as is a breakdown; an input much
-// quieter or louder than a track takes a minute or two to be evened out.
+// signal is scaled by the track's LOUD level instead: the last 3 s's power
+// (silence left out), followed up with a 10 s time constant and down by at
+// most 2 dB a minute, starting at a typical track's (-10.6 dBFS, the pilot's
+// median). A breakdown hardly lowers it, so its low sounds are not lifted to
+// look like kicks (a 30 s average fell 5.8 dB in Espacial Conexao's, and the
+// network called 43 kicks there); in a DJ set the level carries over from
+// track to track. An input much quieter than a track (a low input gain) takes
+// a few minutes to be evened out: 2 dB a minute.
 //
 // Never allocates after construction: safe on an audio thread.
 #pragma once
@@ -69,8 +71,9 @@ class Mel {
   std::vector<int> lo_, hi_, at_;
   std::vector<float> weights_;
   float scale_;               // power scale: 1 at 44.1 kHz, a tone the same at any rate
-  double level_;              // running mean square
-  long level_updates_ = 0;
+  double short_;              // the last few seconds' mean square
+  double level_db_;           // the level it is evened by, dBFS
+  double a_short_, a_rise_, fall_;  // per frame
   long frames_ = 0;
   bool ready_ = false;
   std::vector<float> out_;
