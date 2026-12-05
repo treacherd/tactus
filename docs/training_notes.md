@@ -146,3 +146,62 @@ it.
 **What it means for labelling.** From the drum stem, a kick is a 24 dB jump
 in the low band. A simple offline detector on the stem will find the kicks.
 tactus's live naming rules are not used for labels.
+
+## Step 3: Beat This! on one track (2026-12-05)
+
+**What.** `beats.py` runs Beat This! over the full mix. It turns the track
+into a spectrogram (22.05 kHz, 128 bands, a **frame** every 20 ms) and feeds
+it to a **transformer**, a network that can relate every moment of the
+track to every other. For each frame it outputs two **activations**:
+scores for "a beat here" and "a downbeat here". A score is a **logit**,
+which the sigmoid function turns into a probability from 0 to 100%. **Peak
+picking** keeps each local peak over 50%. So its times come in 20 ms steps.
+The **grid** is a straight line through all the beats (constant tempo),
+which averages that rounding away. It runs on the GPU: 22 s the first time
+(loading the model), 3.7 s after, 90x real time.
+
+**A trap, met twice in a day.** Measure a tempo from the *median gap*
+between rounded times and it inherits the rounding. At 128 bpm the gap is
+468.75 ms, but Beat This!'s gaps can only be 460 or 480, so the median says
+130.4 bpm. The same thing gave 127.95 from the 1 ms kick matcher. The fix
+(`fit_grid`): number each beat from the one before it, since each gap rounds
+cleanly to 1 beat (or 2 where one is missing), then fit the line.
+
+**What came out.**
+
+| | result |
+|---|---|
+| tempo (the grid) | **128.0000 bpm**, every grid beat with a beat |
+| raw beats against the grid | 6.6 ms sd, 19 ms at most: the 20 ms rounding |
+| **the grid against the 358 kicks** | **every kick 6.3 ms before its grid beat, sd 0.3 ms** |
+| beats through the breakdowns (no kick) | all there, as close to the grid as in the drops |
+| downbeats | **104 on beat 1, 101 on beat 3** |
+
+- **The beat is excellent.** It holds through the breakdowns with no kick,
+  hearing the pulse in everything else. The grid and the kick sample agree
+  to 0.3 ms. The constant 6.3 ms between them is a matter of definition
+  (which point of a kick's attack is "the beat"). It is set once for all
+  labels, from precession's takes, where MIDI says exactly when each note
+  was played.
+- **Two beats in silence.** The music starts at 1.00 s. Beat This! put two
+  beats before it, carrying the grid backwards. Labels count only beats
+  where there is sound.
+- **The downbeat is a coin toss between beat 1 and beat 3.** The bar is
+  known from the track itself. Its first sound lands on a beat, and every
+  section change (the kick back at grid beats 66, 194, 450, 578) falls on
+  that same bar line. Beat This! is right in about half the track and on
+  beat 3 in the rest (30-118 s, 144-148 s, 180-195 s). The picture
+  (`train/data/drivin/beat_this.png`) shows it in the first drop and a
+  breakdown: the downbeat score near 100% on beat 3 of every bar.
+  **Confident is not the same as right.** Why: in four-on-the-floor,
+  beats 1 and 3 sound alike (a kick, no clap), as do 2 and 4 (kick and
+  clap). Only the music's *structure* says which is "1": where phrases
+  start, where the kick comes back.
+
+**What it means for labelling.**
+
+- Beats come from the fitted grid, not the raw beats.
+- The downbeat comes from structure first (the music's start, the kick's
+  returns after a breakdown), with Beat This!'s vote as a check. A track
+  where the two disagree is flagged.
+- The silent lead-in is left unlabelled.
