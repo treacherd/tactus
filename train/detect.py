@@ -2,9 +2,19 @@
 5 ms, from what it has heard so far, "did a kick (a clap, a hat, a perc)
 start L ms ago?". No list of onsets given -- it finds them.
 
-    software/tactus/train/py detect.py [OUT] [--looks 10,20,30] [--epochs 12]
+    software/tactus/train/py detect.py [OUT] [--looks 10,20,30] [--epochs 12] [--split]
 
-Run it outside Claude Code's sandbox (the GPU). Reads trial.py's cached
+Run it outside Claude Code's sandbox (the GPU).
+
+--split trains and tests by OUT/split.json (split.py): whole releases and
+lead artists held out, so no held-out track shares a record or an artist
+with one learnt from -- the honest test for the library run. Without it,
+every fifth track by its name's hash (--fold), as on the pilot. Results
+of a --split run are tagged _split (detect_30ms_split.pt, detect_split.json).
+
+The frames of every track are kept on the GPU as float16 (the cache's own
+precision), normalised track by track: the library's ~350 tracks are
+~4 GB so, twice that as float32. Reads trial.py's cached
 features (data/trial/cache, made there if missing); results to
 data/trial/detect.json, its hits on the held-out tracks to
 data/trial/detect_hits.json (lock.py reads them).
@@ -117,6 +127,8 @@ def main() -> None:
     ap.add_argument("--epochs", type=int, default=12)
     ap.add_argument("--device", default="mps")
     ap.add_argument("--fold", type=int, default=0, help="which fifth of the tracks to hold out (0-4)")
+    ap.add_argument("--split", action="store_true",
+                    help="hold out by OUT/split.json (whole releases and artists, split.py) instead of --fold")
     ap.add_argument("--gain-db", type=float, default=0.0,
                     help="shift each training example's level by up to this many dB, either way (0: none)")
     a = ap.parse_args()
@@ -133,8 +145,19 @@ def main() -> None:
         tracks[k] = trial.features(out / k, cache)
         hits[k] = json.loads((out / k / "labels.json").read_text())["hits"]
         tracks[k]["bass_t"] = trial.bass_onsets(out / k, cache)
-    test = [k for k in keys if trial.is_test(k, a.fold)]
+    if a.split:
+        sf = out / "split.json"
+        if not sf.exists():
+            sys.exit(f"FATAL: no {sf}: run split.py first")
+        side = json.loads(sf.read_text())["tracks"]
+        missing = [k for k in keys if k not in side]
+        if missing:
+            sys.exit(f"FATAL: {len(missing)} done tracks are not in split.json (e.g. {missing[0]}): run split.py again")
+        test = [k for k in keys if side[k]["set"] == "test"]
+    else:
+        test = [k for k in keys if trial.is_test(k, a.fold)]
     train = [k for k in keys if k not in test]
+    tag = "_split" if a.split else ("" if a.fold == 0 else f"_fold{a.fold}")
     print(f"{len(keys)} tracks ({len(train)} to learn from, {len(test)} held out)", flush=True)
 
     results = {"test": test, "looks": {}}
@@ -147,11 +170,22 @@ def main() -> None:
             y, m, pick = track_frames(tracks[k], hits[k], look)
             Ms.append(tracks[k]["M"]); Y.append(y); Mk.append(m); E.append(pick + offs)
             offs += tracks[k]["M"].shape[1]
-        M = np.concatenate(Ms, 1).astype(np.float32)
-        mu, sd = float(M.mean()), float(M.std())
-        M_t = torch.from_numpy((M - mu) / sd).to(dev)
-        del M
-        Y_t, Mk_t = torch.from_numpy(np.concatenate(Y)).to(dev), torch.from_numpy(np.concatenate(Mk)).to(dev)
+        # the level's mean and spread over every frame, track by track, then
+        # the frames normalised into one float16 array (see the top)
+        cnt = sum(m_.size for m_ in Ms)
+        mu = sum(float(m_.astype(np.float64).sum()) for m_ in Ms) / cnt
+        sd = float(np.sqrt(sum(float(((m_.astype(np.float64) - mu) ** 2).sum()) for m_ in Ms) / cnt))
+        M = np.empty((Ms[0].shape[0], sum(m_.shape[1] for m_ in Ms)), np.float16)
+        o = 0
+        for m_ in Ms:
+            M[:, o: o + m_.shape[1]] = ((m_.astype(np.float32) - mu) / sd).astype(np.float16)
+            o += m_.shape[1]
+        M_t = torch.from_numpy(M).to(dev)
+        del M, Ms
+        # targets and masks are 0, 0.5 or 1: exact in float16
+        Y_t = torch.from_numpy(np.concatenate(Y).astype(np.float16)).to(dev)
+        Mk_t = torch.from_numpy(np.concatenate(Mk).astype(np.float16)).to(dev)
+        del Y, Mk
         E = np.concatenate(E)
         net = trial.Net().to(dev)
         opt = torch.optim.AdamW(net.parameters(), lr=2e-3, weight_decay=1e-4)
@@ -164,10 +198,11 @@ def main() -> None:
             perm = np.random.permutation(len(E))
             for i in range(0, len(perm), 512):
                 e = torch.from_numpy(E[perm[i: i + 512]]).to(dev)
-                x = trial.patches(M_t, e)
+                x = trial.patches(M_t, e).float()
                 if a.gain_db:   # the same patch heard a few dB louder or quieter: the level is not the hit
                     x = x + (torch.rand(len(e), 1, 1, device=dev) * 2 - 1) * (a.gain_db / sd)
-                loss = (lossf(net(x), Y_t[e]) * Mk_t[e]).sum() / Mk_t[e].sum().clamp(min=1)
+                y_, m_ = Y_t[e].float(), Mk_t[e].float()
+                loss = (lossf(net(x), y_) * m_).sum() / m_.sum().clamp(min=1)
                 opt.zero_grad(); loss.backward(); opt.step(); sched.step()
         net.eval()
         tot = {nm: {"labels": 0, "found_of_labels": 0, "found": 0, "real": 0} for nm in NAMES}
@@ -213,9 +248,8 @@ def main() -> None:
                      if nm == "kick" else "")
             print(f"  {nm:5s}: found {pc(t['found_of_labels'], t['labels'])} of {t['labels']}, its hits real {pc(t['real'], t['found'])}{extra}", flush=True)
         torch.save({"state": net.state_dict(), "mu": mu, "sd": sd, "look_ms": look, "names": NAMES},
-                   res_dir / f"detect_{int(look)}ms{'' if a.fold == 0 else f'_fold{a.fold}'}.pt")
+                   res_dir / f"detect_{int(look)}ms{tag}.pt")
         del M_t
-    tag = "" if a.fold == 0 else f"_fold{a.fold}"
     (res_dir / f"detect{tag}.json").write_text(json.dumps(results, indent=1) + "\n")
     (res_dir / f"detect_hits{tag}.json").write_text(json.dumps(found_all) + "\n")
 

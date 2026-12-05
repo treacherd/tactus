@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace tactus {
@@ -226,6 +227,11 @@ class Detector {
   // events lost because more were held back at once than the queues hold
   // (64 beats, 64 onsets): 0 in any music, but counted rather than silent
   size_t dropped() const;
+  // the network's weights from a file (train/export.py's .bin, as
+  // HitNet::load reads) instead of the built-in ones: to try a newly trained
+  // network without rebuilding. Before the first process(): it allocates.
+  // False, and the built-in network kept, if the file will not load
+  bool load_net(const std::string& path, std::string& err);
 
  private:
   struct Impl;

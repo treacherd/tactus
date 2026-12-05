@@ -48,6 +48,7 @@ void usage() {
                "\n"
                "options: --state  --bpm MIN:MAX  --delay S  --tolerance S  --shift S\n"
                "         --sensitivity K  --floor F  --decay D  --steer network|onsets\n"
+               "         --weights FILE (file only: the network's, export.py's .bin, not the built-in)\n"
                "\n"
                "file: runs the detector over IN in 256-sample blocks, as if live, and prints one\n"
                "JSON line per event (beat, onset, beat+onset); --state adds the continuous state\n"
@@ -92,6 +93,7 @@ struct Options {
   std::string device, from;
   int left = 0, right = 0;
   double seconds = 0;
+  std::string weights;  // the network's, from a file (export.py's .bin)
 };
 
 bool parse(int argc, char** argv, int first, bool live, Options& o) {
@@ -99,7 +101,9 @@ bool parse(int argc, char** argv, int first, bool live, Options& o) {
     const std::string a = argv[i];
     const bool has_value = i + 1 < argc;
     double v = 0;
-    if (a == "--steer" && has_value) {
+    if (a == "--weights" && has_value) {
+      o.weights = argv[++i];
+    } else if (a == "--steer" && has_value) {
       const std::string v = argv[++i];
       if (v != "network" && v != "onsets") {
         std::fprintf(stderr, "tactus: --steer is network or onsets\n");
@@ -170,6 +174,10 @@ int run_file(int argc, char** argv) {
 
   const auto started = std::chrono::steady_clock::now();
   tactus::Detector detector(o.cfg);
+  if (!o.weights.empty() && !detector.load_net(o.weights, err)) {
+    std::fprintf(stderr, "tactus: %s\n", err.c_str());
+    return 1;
+  }
   tactus::Event events[64];
   size_t counts[3] = {0, 0, 0};
   auto emit = [&](size_t n) {

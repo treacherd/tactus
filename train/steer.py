@@ -3,7 +3,7 @@ low-band onsets (docs/training_notes.md, step 6.3): the real thing, `tactus
 file --steer network|onsets`, on every done track, scored against Beat
 This!'s grid.
 
-    software/tactus/train/py steer.py [OUT] [--jobs 6]
+    software/tactus/train/py steer.py [OUT] [--jobs 6] [--weights FILE] [--split] [--steers network]
 
 For each track and steering, from 8 s after the music's first beat to its
 last:
@@ -42,6 +42,19 @@ fold 0) heard in training:
                        source again (ffmpeg, as pilot.py), into a temporary
                        file.
 
+With --split the groups are split.json's instead (split.py: whole releases
+and lead artists held out) -- for a network trained by `detect.py --split`:
+
+  library, held out    never heard by the pilot's network, kept from the
+                       library's: the honest group for comparing the two
+  library, learnt      the new network's training tracks
+  pilot, held out / learnt by the split
+
+--weights FILE runs the network steering with those weights (export.py's
+.bin, `tactus file --weights`) instead of the built-in ones; --steers
+network leaves the onsets out (half the time). The report goes to
+data/trial/steer.md, or steer_<weights' name>.md with --weights.
+
 A track whose tempo is outside tactus's range (Config: 118-132 bpm) is
 shown, marked, and left out of its group's totals: tactus cannot follow it
 by design, whatever steers it.
@@ -72,8 +85,12 @@ STEERS = ("network", "onsets")
 WIN = 0.025          # s, a kick event on a kick
 
 
+WEIGHTS: list[str] = []   # ["--weights", FILE] for the network steering, or none
+
+
 def events(audio: Path, steer: str) -> list[dict]:
-    r = subprocess.run([str(BIN), "file", str(audio), "--steer", steer], capture_output=True, text=True)
+    extra = WEIGHTS if steer == "network" else []
+    r = subprocess.run([str(BIN), "file", str(audio), "--steer", steer, *extra], capture_output=True, text=True)
     if r.returncode:
         raise SystemExit(f"FATAL: tactus on {audio}: {r.stderr.strip()[:300]}")
     return [json.loads(l) for l in r.stdout.splitlines() if l.strip()]
@@ -151,10 +168,21 @@ def constant_delay(rs: list[dict], steer: str) -> float:
 
 
 def main() -> None:
+    global STEERS, WEIGHTS
     ap = argparse.ArgumentParser()
     ap.add_argument("out", nargs="?", default=str(HERE / "data" / "pilot"))
     ap.add_argument("--jobs", type=int, default=6)
+    ap.add_argument("--weights", help="the network's weights (export.py's .bin) instead of the built-in")
+    ap.add_argument("--split", action="store_true", help="group by split.json (detect.py --split's held-out tracks)")
+    ap.add_argument("--steers", default=",".join(STEERS), help="network,onsets or one of them")
     a = ap.parse_args()
+    STEERS = tuple(x for x in a.steers.split(",") if x)
+    if not STEERS or any(x not in ("network", "onsets") for x in STEERS):
+        raise SystemExit("FATAL: --steers is network, onsets or both")
+    if a.weights:
+        if not Path(a.weights).exists():
+            raise SystemExit(f"FATAL: no weights at {a.weights}")
+        WEIGHTS = ["--weights", str(a.weights)]
     out = Path(a.out)
     for _ in range(5):          # the labelling run rewrites the index as it goes
         try:
@@ -167,12 +195,26 @@ def main() -> None:
     t0 = time.time()
     with ThreadPoolExecutor(a.jobs) as ex:
         rs = list(ex.map(lambda k: run(out, k, index[k]), keys))
-    groups = {"pilot, trained on": [r for r in rs if r["key"] in pilot and not trial.is_test(r["key"], 0)],
-              "pilot, held out": [r for r in rs if r["key"] in pilot and trial.is_test(r["key"], 0)],
-              "library, never heard": [r for r in rs if r["key"] not in pilot]}
+    if a.split:
+        sf = out / "split.json"
+        if not sf.exists():
+            raise SystemExit(f"FATAL: no {sf}: run split.py first")
+        side = {k: v["set"] for k, v in json.loads(sf.read_text())["tracks"].items()}
+        missing = [r["key"] for r in rs if r["key"] not in side]
+        if missing:
+            raise SystemExit(f"FATAL: {len(missing)} tracks not in split.json (e.g. {missing[0]}): run split.py again")
+        groups = {"library, held out by the split": [r for r in rs if r["key"] not in pilot and side[r["key"]] == "test"],
+                  "library, learnt from": [r for r in rs if r["key"] not in pilot and side[r["key"]] == "train"],
+                  "pilot, held out by the split": [r for r in rs if r["key"] in pilot and side[r["key"]] == "test"],
+                  "pilot, learnt from": [r for r in rs if r["key"] in pilot and side[r["key"]] == "train"]}
+    else:
+        groups = {"pilot, trained on": [r for r in rs if r["key"] in pilot and not trial.is_test(r["key"], 0)],
+                  "pilot, held out": [r for r in rs if r["key"] in pilot and trial.is_test(r["key"], 0)],
+                  "library, never heard": [r for r in rs if r["key"] not in pilot]}
 
     lines = [f"tactus's beat by what steers it ({len(rs)} tracks, {time.time() - t0:.0f} s): right / offbeat / found, "
-             f"from {SKIP:.0f} s in; timing of the right beats, median and 90th percentile, ms", ""]
+             f"from {SKIP:.0f} s in; timing of the right beats, median and 90th percentile, ms", "",
+             f"The network: {Path(a.weights).name if a.weights else 'built in'}.", ""]
     head = "| track | bpm | " + " | ".join(f"{s}: right / off / found | {s}: ms" for s in STEERS) + " |"
     for name, grp in groups.items():
         if not grp:
@@ -221,7 +263,8 @@ def main() -> None:
             row.append(f"**{np.mean(f):.1%} / {np.mean(rl):.1%}** of {len(f)}")
         row.append(f"**{np.mean(np.concatenate([c['ceiling'] for c in tk[STEERS[0]]])):.1%}**")
         lines += ["| " + " | ".join(row) + " |", ""]
-    (HERE / "data" / "trial" / "steer.md").write_text("\n".join(lines) + "\n")
+    name = f"steer_{Path(a.weights).stem}.md" if a.weights else "steer.md"
+    (HERE / "data" / "trial" / name).write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
 
 

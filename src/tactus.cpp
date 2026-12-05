@@ -648,6 +648,13 @@ struct Detector::Impl {
 Detector::Detector(const Config& c) : impl_(new Impl(c)) {}
 Detector::~Detector() = default;
 
+bool Detector::load_net(const std::string& path, std::string& err) {
+  HitNet net;
+  if (!net.load(path, err)) return false;
+  impl_->net = std::move(net);
+  return true;
+}
+
 size_t Detector::process(const float* left, const float* right, size_t n, Event* out, size_t max) {
   Impl& d = *impl_;
   d.begin(out, max);
