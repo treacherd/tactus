@@ -1,0 +1,6 @@
+#!/bin/sh
+# py -- the training environment's Python, with model weights kept in this
+# folder (.cache/torch) rather than ~/.cache. Use it as: software/tactus/train/py script.py
+here=$(cd "$(dirname "$0")" && pwd)
+export TORCH_HOME="$here/.cache/torch"
+exec "$here/.venv/bin/python" "$@"

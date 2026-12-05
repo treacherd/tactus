@@ -1,0 +1,16 @@
+# tactus's training environment -- what step 1 installs (setup.sh).
+# The exact versions that resolved are written to requirements.lock.
+#
+# PyTorch: the engine every model below runs on. 2.7 keeps torchaudio's own
+# WAV reading and writing, which Demucs 4.0.1 still calls (2.9 moved it out).
+torch==2.7.1
+torchaudio==2.7.1
+# Demucs: splits a mix into drums, bass, vocals and other (Meta, MIT licence)
+demucs==4.0.1
+# Beat This!: offline beats and downbeats (JKU Linz, ISMIR 2024, MIT licence)
+beat-this
+# ADTOF, in PyTorch: drum transcription -- kick, snare, toms, hi-hat, cymbals
+# (a zip of one commit, 85c192e, 2026-12-05: repeatable, and no git needed)
+adtof-pytorch @ https://github.com/xavriley/ADTOF-pytorch/archive/85c192e78f716ea0b111cc8a5ee4a8f6a3a4f8a9.zip
+# reading and writing audio files
+soundfile
