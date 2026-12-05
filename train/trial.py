@@ -73,6 +73,15 @@ def targets(names: list[str]) -> list[float]:
     return [1.0 if n in s else 0.0 for n in NAMES]
 
 
+def bass_onsets(d: Path, cache: Path) -> np.ndarray:
+    """The bass stem's onsets -- its notes -- cached, as the stem itself goes
+    once a track is done (pilot.py --slim)."""
+    f = cache / f"{d.name}.bass.npy"
+    if not f.exists():
+        np.save(f, find_onsets(load_mono(d / "bass.wav")))
+    return np.load(f)
+
+
 def features(d: Path, cache: Path) -> dict:
     """The track's mel frames and its examples: (time, targets) and the
     answer key's kicks, cached."""
@@ -110,7 +119,7 @@ def features(d: Path, cache: Path) -> dict:
     n_mix = len(ts)
     # the bassline's notes with no kick near: "not a kick", whatever else is there
     t_kick = np.array([h["t"] for h in hits if "kick" in h.get("names", [])])
-    for t in find_onsets(load_mono(d / "bass.wav")):
+    for t in bass_onsets(d, cache):
         if len(t_kick) and np.min(np.abs(t_kick - t)) > NEG_GAP and np.min(np.abs(np.array(ts) - t)) > 0.005:
             ts.append(float(t))
             ys.append([0.0] * 4)

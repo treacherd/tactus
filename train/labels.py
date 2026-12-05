@@ -48,6 +48,13 @@ PRINT_FRAMES = 17       # 80 ms from the onset (frame 0 holds the onset)
 MELS = 64
 
 
+def stem(d: Path, name: str) -> Path:
+    """A stem Demucs wrote: NAME.wav, or NAME.flac once pilot.py --slim has
+    compressed it."""
+    w = d / f"{name}.wav"
+    return w if w.exists() or not (d / f"{name}.flac").exists() else d / f"{name}.flac"
+
+
 def load_mono(path: Path) -> np.ndarray:
     x, sr = sf.read(path, dtype="float32", always_2d=True)
     if sr != SR:
@@ -244,7 +251,7 @@ def main() -> None:
     ap.add_argument("--min-group", type=int, default=12, help="smallest group HDBSCAN may call a sound")
     a = ap.parse_args()
     d = Path(a.dir)
-    x = load_mono(d / "drums.wav")
+    x = load_mono(stem(d, "drums"))
     beats = json.loads((d / "beats.json").read_text())
     gr = beats["grid"]
     grid = np.array(gr["times"]) if "times" in gr else gr["start"] + gr["period"] * np.arange(int(1e4))

@@ -68,7 +68,8 @@ def main() -> None:
     # 134 offbeat "kicks" with nothing in the drum stem, the bass stem up
     # 31 dB): a match counts only if the drum stem has a kick's low end there,
     # within 15 dB of the template kick's
-    dr, _ = sf.read(d / "drums.wav", dtype="float64", always_2d=True)
+    drums = d / "drums.wav" if (d / "drums.wav").exists() else d / "drums.flac"   # FLAC once slimmed (pilot.py)
+    dr, _ = sf.read(drums, dtype="float64", always_2d=True)
     dr = dr.mean(1)
     dlo = np.fft.irfft(np.fft.rfft(dr, N) * ((fr >= 30) & (fr <= 150)), N)[: len(dr)]
     lvl = lambda t: 10 * np.log10(np.mean(dlo[max(0, int(t * SR)): int((t + 0.06) * SR)] ** 2) + 1e-12)

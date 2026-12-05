@@ -21,6 +21,16 @@ minutes pass with nothing new.
 
 --redo STEPS: run those steps again on every track (their outputs are
 deleted first), e.g. after a change to beats.py: --redo beats,labels,kickref,check.
+
+--slim: once a track is done, its WAVs go (about 300 MB a track): the drum
+stem is kept as FLAC (about two thirds of the size -- 58 MB for a 5.5-minute
+track -- so the labels can be made again without separating again), the mix
+and the bass stem removed. The
+features step has cached what training needs from them first; a step run
+again later decodes the mix again from the source.
+
+Each track's entry in index.json also keeps its source's root folder and
+its tags (album, artist), which split.py groups into releases.
 """
 
 import argparse
@@ -42,16 +52,20 @@ SETTLE = 60
 def steps(src: Path, d: Path) -> list:
     """(name, output that says it is done, command)"""
     mix = str(d / "mix.wav")
+    drums = d / "drums.wav"
+    if not drums.exists() and (d / "drums.flac").exists():   # slimmed (--slim)
+        drums = d / "drums.flac"
     return [
         ("decode", "mix.wav", ["ffmpeg", "-v", "error", "-y", "-i", str(src), "-vn", "-ac", "2", "-ar", "44100",
                                "-c:a", "pcm_s24le", mix]),
         ("separate", "separate.json", [PY, str(HERE / "separate.py"), mix, str(d), "--stems", "drums,bass"]),
         ("beats", "beats.json", [PY, str(HERE / "beats.py"), mix, str(d), "--device", "mps"]),
-        ("adtof_drums", "adtof_drums.json", [PY, str(HERE / "adtof.py"), str(d / "drums.wav"), str(d / "adtof_drums.json")]),
+        ("adtof_drums", "adtof_drums.json", [PY, str(HERE / "adtof.py"), str(drums), str(d / "adtof_drums.json")]),
         ("adtof_mix", "adtof_mix.json", [PY, str(HERE / "adtof.py"), mix, str(d / "adtof_mix.json")]),
         ("labels", "labels.json", [PY, str(HERE / "labels.py"), str(d)]),     # names from ADTOF's vote too
         ("kickref", "kicks_ref.json", [PY, str(HERE / "kickref.py"), str(d)]),
         ("check", "check.json", [PY, str(HERE / "check.py"), str(d)]),
+        ("features", "features.json", [PY, str(HERE / "features.py"), str(d)]),   # training's input, cached
     ]
 
 
@@ -77,7 +91,31 @@ def audio_id(wav: Path) -> str:
     return hashlib.sha1(x.tobytes()).hexdigest()
 
 
-def run_track(src: Path, d: Path, key: str, entry: dict, by_audio: dict) -> bool:
+def tags(p: Path) -> dict:
+    """The file's album, artist, album artist and label, from its tags."""
+    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format_tags", "-of", "json", str(p)],
+                       capture_output=True, text=True)
+    try:
+        t = {k.lower(): v for k, v in json.loads(r.stdout).get("format", {}).get("tags", {}).items()}
+    except json.JSONDecodeError:
+        t = {}
+    return {k: t[k] for k in ("album", "artist", "album_artist", "publisher", "label") if t.get(k)}
+
+
+def slim_down(d: Path, entry: dict) -> None:
+    """A done track's WAVs: the drum stem to FLAC, the mix and bass stem gone."""
+    import soundfile as sf
+    w = d / "drums.wav"
+    if w.exists():
+        x, sr = sf.read(w, dtype="int32")
+        sf.write(d / "drums.flac", x, sr, subtype="PCM_24")
+        w.unlink()
+    for n in ("mix.wav", "bass.wav"):
+        (d / n).unlink(missing_ok=True)
+    entry["slim"] = True
+
+
+def run_track(src: Path, d: Path, key: str, entry: dict, by_audio: dict, slim: bool = False) -> bool:
     d.mkdir(parents=True, exist_ok=True)
     entry.setdefault("seconds", {})
     with open(d / "log.txt", "a") as log:
@@ -99,6 +137,8 @@ def run_track(src: Path, d: Path, key: str, entry: dict, by_audio: dict) -> bool
                 entry["status"] = f"FAILED at {name} (exit {r.returncode}; see log.txt)"
                 (d / done).unlink(missing_ok=True)
                 return False
+    if slim:
+        slim_down(d, entry)
     entry["status"] = "done"
     return True
 
@@ -109,12 +149,18 @@ def main() -> None:
     ap.add_argument("--out", default=str(HERE / "data" / "pilot"))
     ap.add_argument("--watch", type=float, default=0, help="minutes to wait for more tracks")
     ap.add_argument("--redo", default="", help="steps to run again on every track, e.g. beats,labels,kickref,check")
+    ap.add_argument("--slim", action="store_true", help="let a done track's WAVs go (the drum stem kept as FLAC)")
     a = ap.parse_args()
     src, out = Path(a.src).resolve(), Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     idx_file = out / "index.json"
     index = json.loads(idx_file.read_text()) if idx_file.exists() else {"tracks": {}, "duplicates": {}}
     by_hash = {e["sha1"]: k for k, e in index["tracks"].items()}
+    for e in index["tracks"].values():       # the pilot's tracks, from before roots and tags were kept
+        if "root" not in e and (HERE / "26-06" / e["source"]).exists():
+            e["root"] = str(HERE / "26-06")
+        if "tags" not in e and "root" in e:
+            e["tags"] = tags(Path(e["root"]) / e["source"])
     # every decoded track's audio id; a track already done whose audio is
     # another's (filed twice, tagged differently) is removed
     by_audio = {}
@@ -175,10 +221,12 @@ def main() -> None:
             key = by_hash.get(h) or f"{slug(p)}-{h[:8]}"
             by_hash[h] = key
             entry = index["tracks"].setdefault(key, {"source": rel, "sha1": h})
+            entry.setdefault("root", str(src))
+            entry.setdefault("tags", tags(p))
             if entry.get("status") == "done":
                 continue
             t = time.perf_counter()
-            ok = run_track(p, out / key, key, entry, by_audio)
+            ok = run_track(p, out / key, key, entry, by_audio, a.slim)
             failed += not ok
             if entry["status"].startswith("duplicate of"):
                 owner = entry["status"].split()[-1]

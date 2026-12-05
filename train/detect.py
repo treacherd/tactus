@@ -48,7 +48,6 @@ from torch import nn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import trial  # noqa: E402
-from labels import find_onsets, load_mono  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 K = trial.K
@@ -133,10 +132,7 @@ def main() -> None:
     for k in keys:
         tracks[k] = trial.features(out / k, cache)
         hits[k] = json.loads((out / k / "labels.json").read_text())["hits"]
-        bf = cache / f"{k}.bass.npy"
-        if not bf.exists():
-            np.save(bf, find_onsets(load_mono(out / k / "bass.wav")))
-        tracks[k]["bass_t"] = np.load(bf)
+        tracks[k]["bass_t"] = trial.bass_onsets(out / k, cache)
     test = [k for k in keys if trial.is_test(k, a.fold)]
     train = [k for k in keys if k not in test]
     print(f"{len(keys)} tracks ({len(train)} to learn from, {len(test)} held out)", flush=True)
