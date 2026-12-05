@@ -672,3 +672,81 @@ with every answer bit-for-bit the same.
 - quiet is never called a kick;
 - a file that is not a network is refused, and the weights stay;
 - it never allocates.
+
+### 6.3 The beat, steered by the network's kicks (2026-12-05)
+
+Until now, tactus's beat tracker (`src/pll.hpp`, a **phase-locked loop**:
+it predicts the next beat and nudges that prediction toward each hit that
+arrives) was steered by the low band's onsets. In a full mix those include
+the bassline, which in house often sits on the offbeat. So the loop was
+often pulled half a beat out.
+
+Now the detector runs the network alongside its own analysis:
+
+- every 5 ms, the newest mel frame goes into a ring of the last 12, and the
+  network answers;
+- a **kick** is where the kick answer peaks above 0.5: at least as high as
+  the frame before it and higher than the frame after, at least 100 ms
+  after the last one. That is known one frame (5 ms) after the peak;
+- the network answers 30 ms after a hit begins, so each kick is **dated**
+  30 ms earlier, plus a calibration of +1.8 ms. On the 31 pilot tracks its
+  kicks came 1.8 ms before the answer key's, spread 2.4 ms, which is as
+  fine as 5 ms frames allow;
+- each kick steers the loop with a **full vote**, each clap with a
+  **quarter** (step 5's finding: enough to settle a broken kick pattern,
+  too little to move the beat in a breakdown of claps alone).
+
+The loop accepts a hit that is already in the past: it matches it to the
+beat it was nearest. So the network's 35 ms of lateness costs the beat
+nothing, because beats are predictions.
+
+`Config::steer` chooses `Network` (the default) or `Onsets` (as before).
+The command takes `--steer network|onsets`.
+
+**Scored** by `train/steer.py`: the real `tactus file`, both ways, on every
+labelled track, against Beat This!'s grid, from 8 s in:
+- **right** means within a tenth of a beat;
+- **offbeat** means within a tenth of the "&";
+- **found** is the share of the grid's beats that got a right beat from
+  tactus.
+
+The groups follow what the built-in network (pilot fold 0) heard in
+training:
+
+| group (tracks in tactus's 118-132 bpm range) | network: right / offbeat / found | timing, median / 90% | onsets (as before): right / offbeat / found | timing |
+|---|---|---|---|---|
+| pilot, trained on (23) | **98% / 1% / 97%** | 5 / 13 ms | 47% / 21% / 46% | 17 / 36 ms |
+| pilot, held out (6) | **98% / 1% / 97%** | 4 / 12 ms | 41% / 25% / 42% | 10 / 33 ms |
+| library, **never heard** (25) | **98% / 1% / 97%** | 4 / 13 ms | 48% / 15% / 48% | 14 / 34 ms |
+
+The same on every group: the network generalises, and its kicks are what
+the beat needed. The timing improved as well as the phase: the beats sit
+within 4 ms of the grid (median), where the onsets left them 14.
+
+**Where the beats sit in time.** A beat with a hit on it takes the hit's
+time; a bare beat takes the loop's prediction. Against the answer key:
+
+- beats with a hit come 1.3 ms before the kicks, so they are **on the
+  kick**;
+- Beat This!'s grid itself sits 15 ms after the kicks on the pilot, which
+  is why the table removes a constant 12-15 ms.
+
+Bare beats (mostly in breakdowns, where the loop coasts) come about 13 ms
+later than the kicks would. That is left for the bench.
+
+**What is left:**
+
+- **Two tracks are outside the tempo range.** Till The End (142 bpm) and
+  Protobop (136) are beyond `Config`'s 118-132, which tactus cannot follow
+  by design: 16% and 69% right. They are shown, marked and left out of the
+  totals. Whether to widen the range is the user's call; the library run
+  will show how many tracks lie outside it.
+- **The weakest in range:**
+  - On Deck, 83%: the intro's ghost kicks, as in step 5;
+  - Eban Krocher, 86% right and 8% offbeat;
+  - Vern Faces and No File, 93%.
+- **Speed.** The network takes `tactus file` from 446x to 21x real time:
+  about 5% of a core live.
+- **Hit names** (`Event::hits`) still come from the physics of each hit.
+  The section layer's breakdowns and drops are read from kick names, so
+  naming kicks by the network is the next small step it suggests.

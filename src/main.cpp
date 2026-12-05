@@ -47,14 +47,16 @@ void usage() {
                "       tactus version\n"
                "\n"
                "options: --state  --bpm MIN:MAX  --delay S  --tolerance S  --shift S\n"
-               "         --sensitivity K  --floor F  --decay D\n"
+               "         --sensitivity K  --floor F  --decay D  --steer network|onsets\n"
                "\n"
                "file: runs the detector over IN in 256-sample blocks, as if live, and prints one\n"
                "JSON line per event (beat, onset, beat+onset); --state adds the continuous state\n"
                "every 10 ms. A summary goes to stderr.\n"
                "live: the same from an input device (NAME: any part of its name; default the\n"
                "system's), reading inputs L and R (1-based; default 1,2), until Ctrl-C or S\n"
-               "seconds. --from FILE plays a file in real time through the same path instead.\n");
+               "seconds. --from FILE plays a file in real time through the same path instead.\n"
+               "--steer: what steers the beat: the trained network's kicks and claps (default),\n"
+               "or the low band's onsets, as before.\n");
 }
 
 void print_event(const tactus::Event& e) {
@@ -97,7 +99,14 @@ bool parse(int argc, char** argv, int first, bool live, Options& o) {
     const std::string a = argv[i];
     const bool has_value = i + 1 < argc;
     double v = 0;
-    if (a == "--state") {
+    if (a == "--steer" && has_value) {
+      const std::string v = argv[++i];
+      if (v != "network" && v != "onsets") {
+        std::fprintf(stderr, "tactus: --steer is network or onsets\n");
+        return false;
+      }
+      o.cfg.steer = v == "network" ? tactus::Config::Steer::Network : tactus::Config::Steer::Onsets;
+    } else if (a == "--state") {
       o.with_state = true;
     } else if (a == "--bpm" && has_value) {
       if (std::sscanf(argv[++i], "%lf:%lf", &o.cfg.bpm_min, &o.cfg.bpm_max) != 2 || o.cfg.bpm_min >= o.cfg.bpm_max) {

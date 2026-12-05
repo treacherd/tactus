@@ -105,7 +105,15 @@ and refuses if no audio system answers.
 Events come out **40 ms after they happen**, already classified. A beat is
 predicted, but whether a hit lands on it is only known a moment later.
 Options: `--bpm 118:132`, `--delay`, `--tolerance`, `--shift`,
-`--sensitivity`, `--floor`, `--decay`.
+`--sensitivity`, `--floor`, `--decay`, `--steer network|onsets`.
+
+**What steers the beat** (`--steer`, `Config::steer`): by default, the
+kicks of the trained network, with its claps at a quarter of a kick's vote.
+On 25 library tracks it never heard, the beat is right 98% of the time and
+on the offbeat 1%, within 4 ms of the grid (median). `onsets` is the low
+band's onsets, as before: 48% right and 15% offbeat, because the bassline
+pulls the loop half a beat out (docs/training_notes.md, 6.3). The network
+costs about 5% of a core.
 
 ## The bench
 
@@ -135,7 +143,7 @@ keep it.
 src/tactus.hpp    the library's whole interface: Detector, Event, State, Config
 src/frontend.*    spectrum every 10 ms, three bands, onsets, envelopes
 src/pll.*         the beat: a phase-locked loop (audio_dmx's, ported, + an integral term)
-src/tactus.cpp    the detector: onsets steer the beat; fusion into the four classes
+src/tactus.cpp    the detector: the network's kicks steer the beat; fusion into the four classes
 src/mel.*         the trained network's input: log-mel, 64 bands every 5 ms, the level evened
 src/hitnet.*      the trained network (kick, clap, hat, perc); hitnet_weights.cpp is GENERATED
                   by train/export.py (docs/training_notes.md, step 6)

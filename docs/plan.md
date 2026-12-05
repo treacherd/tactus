@@ -353,6 +353,10 @@ for band onsets.
 
 ## The network, and where it goes
 
+*2026-12-05: the network's kicks now steer the PLL (training_notes.md,
+step 6.3): 98% of beats right, 1% on the offbeat, on library tracks it
+never heard.*
+
 The beat stays with the PLL. The network replaces the *front end*, the part
 that turns audio into "something hit here, and it was a kick". The bench
 already shows the limits it is for:

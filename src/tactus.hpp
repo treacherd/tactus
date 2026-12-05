@@ -8,8 +8,9 @@
 // held value rather than a trigger. The fourth case, neither, is the absence
 // of an event.
 //
-// A beat is a PREDICTION: a phase-locked loop over the low band's onsets
-// (pll.hpp) knows when the next one is due, and keeps time through a
+// A beat is a PREDICTION: a phase-locked loop (pll.hpp) steered by the
+// kicks a trained network hears (hitnet.hpp; Config::steer) knows when the
+// next one is due, and keeps time through a
 // breakdown with no hits at all. An onset is a DETECTION, known only a frame
 // or two after it happens. So whether a beat has an onset on it cannot be
 // known at the beat itself; every event is held back by a fixed `delay` and
@@ -133,8 +134,26 @@ struct Config {
   float confidence_decay = 0.008f;  // per beat with no onset to steer it:
                                     // ~23 bars from sure to the release floor
   float min_confidence = 0.25f;     // beats less sure than this are not released
-  uint8_t pll_bands = Low;          // which bands' onsets steer the beat
-  float min_steer = 0.15f;          // ...and how strong one must be to
+
+  // what steers the beat (docs/training_notes.md, step 6.3):
+  // - Network: the trained network's hits (hitnet.hpp), heard every 5 ms
+  //   alongside the onsets -- each kick a full vote, each clap clap_weight
+  //   of one: enough to settle a broken kick pattern (as many kicks on the
+  //   "&" as on the beat), too little to move the beat in a breakdown of
+  //   claps alone. On the pilot, a tracker steered so put the beat right
+  //   99% of the time and on the offbeat 0%.
+  // - Onsets: as before step 6, the onsets of the bands in pll_bands. In a
+  //   full mix the low band's include the bassline, and the beat often sat
+  //   half a beat late (the pilot: 45% right, 21% on the offbeat).
+  enum class Steer : uint8_t { Network, Onsets };
+  Steer steer = Steer::Network;
+  float net_threshold = 0.5f;  // a hit where the network's answer peaks above this
+  float clap_weight = 0.25f;
+  double net_gap = 0.100;      // s between two of the network's kicks (or claps)
+  double net_shift = 0.0018;   // s added to the network's hit times: on the pilot its kicks
+                               // came 1.8 ms before the answer key's (sd 2.4 ms)
+  uint8_t pll_bands = Low;     // Onsets: which bands' onsets steer the beat
+  float min_steer = 0.15f;     // ...and how strong one must be to
 
   // fusion: how far an onset may sit from a beat and still be ON it, and how
   // long every event is held so that is known when it is released; delay

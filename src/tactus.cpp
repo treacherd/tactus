@@ -3,6 +3,8 @@
 #include "tactus.hpp"
 
 #include "frontend.hpp"
+#include "hitnet.hpp"
+#include "mel.hpp"
 #include "pll.hpp"
 #include "ring.hpp"
 
@@ -290,8 +292,53 @@ struct Detector::Impl {
 
   Sections sections;
 
+  // the network (Config::steer Network): its input, the last kFrames mel
+  // frames in a ring, and for its kick and clap the last two answers and
+  // when it last heard one
+  Mel mel;
+  HitNet net;
+  std::array<float, static_cast<size_t>(HitNet::kFrames) * Mel::kBands> heard{};
+  float back2[2] = {0, 0}, back1[2] = {0, 0};
+  double last_hit[2] = {-1e300, -1e300};
+
   explicit Impl(const Config& c)
-      : cfg(c), frontend(c.sample_rate, pick_from(c)), pll(pll_from(c)), sections(cfg) {}
+      : cfg(c), frontend(c.sample_rate, pick_from(c)), pll(pll_from(c)), sections(cfg), mel(c.sample_rate) {}
+
+  // samples into the network's ear, `n` of them, the same the frontend took
+  void listen(const float* left, const float* right, size_t n) {
+    for (size_t at = 0; at < n;) {
+      at += mel.feed(left + at, right ? right + at : nullptr, n - at);
+      if (mel.ready()) hear();
+    }
+  }
+
+  // a mel frame: the network's answers, and a kick or a clap where one
+  // peaked a frame ago -- above net_threshold, at least as high as the frame
+  // before and higher than this one, net_gap after the last. It answers
+  // look_ms() after a hit began, so the hit is dated that much earlier; the
+  // beat tracker takes a hit in the past (it matches it to the beat it was
+  // nearest), so the lateness costs the beat nothing
+  void hear() {
+    constexpr int K = HitNet::kFrames, B = Mel::kBands;
+    const long f = mel.frames() - 1;
+    std::copy(mel.frame(), mel.frame() + B, heard.begin() + (f % K) * B);
+    if (f < K - 1) return;
+    const float* frames[K];
+    for (int i = 0; i < K; ++i) frames[i] = heard.data() + ((f - (K - 1) + i) % K) * B;
+    float p[HitNet::kOutputs];
+    net.run(frames, p);
+    const double peak = mel.time() - mel.hop() / cfg.sample_rate - net.look_ms() / 1000.0 + cfg.net_shift;
+    const int which[2] = {HitNet::Kick, HitNet::Clap};
+    for (int j = 0; j < 2; ++j) {
+      const float a = back2[j], b = back1[j], c = p[which[j]];
+      if (b >= cfg.net_threshold && b >= a && b > c && peak - last_hit[j] >= cfg.net_gap) {
+        last_hit[j] = peak;
+        pll.update(peak, j == 0 ? 1.0 : cfg.clap_weight);
+      }
+      back2[j] = b;
+      back1[j] = c;
+    }
+  }
 
   template <class T>
   void hold(Ring<T, 64>& ring, const T& e) {
@@ -363,7 +410,7 @@ struct Detector::Impl {
       // the onset steers the beat if it is in a band that may, and is a real
       // hit there: a faint one (a tail, a leak) a little off the grid would
       // otherwise unlock the tracker and swing it on the next real kick
-      if (o.bands & cfg.pll_bands) {
+      if (cfg.steer == Config::Steer::Onsets && (o.bands & cfg.pll_bands)) {
         float s = 0;
         for (int b = 0; b < 3; ++b)
           if (cfg.pll_bands & (1u << b)) s = std::max(s, o.strength[b]);
@@ -517,6 +564,7 @@ size_t Detector::process(const float* left, const float* right, size_t n, Event*
   d.release();  // anything due that did not fit last time
   while (n > 0) {
     const size_t taken = d.frontend.feed(left, right, n);
+    if (d.cfg.steer == Config::Steer::Network) d.listen(left, right, taken);
     left += taken;
     if (right) right += taken;
     n -= taken;
