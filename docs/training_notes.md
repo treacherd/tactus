@@ -290,3 +290,38 @@ learns to name single hits early in the mix, from these labels.
    synth blip? Left unnamed until known.
 3. Is there a quiet clap or snare on the last sixteenth of the bar (4a)?
    Named clap, but borderline.
+
+## The GPU, fixed for Demucs (2026-12-05)
+
+**The cause.** PyTorch's Mac GPU backend (MPS) refuses a 1-D convolution
+whose output is longer than 65,536 values. PyTorch's fix (PR #140726,
+PyTorch 2.6 and later) needs **macOS 15.1 or later**, and this Mac runs
+14.6.1. So it was the operating system, not the PyTorch version. Updating
+macOS would also fix it. That is the user's call, given the rig's drivers
+(Clarett, Roland, Console 1, UF1, the AUs).
+
+**The fix, on macOS 14.** `mps_fix.py` splits such a convolution along time
+into pieces under the limit, runs them on the GPU, and joins them.
+`separate.py` uses it by default. A convolution looks only at a window of
+its input, so each piece needs only its own stretch plus the kernel's
+reach. The decoder's transposed convolutions are joined by **overlap-add**:
+each piece adds its spread-out output into one buffer. `py mps_fix.py`
+checks it against the CPU: the pieces agree to within 1e-6 of the peak,
+which is rounding.
+
+**What came out.**
+
+| Demucs, Drivin Me Crazy (334 s) | CPU | GPU |
+|---|---|---|
+| drums model | 125 s | 31 s (with warm-up) |
+| bass model | 121 s | 23 s |
+| 30 s excerpt, drums | 12.8 s | 3.2 s |
+
+On the GPU the whole library, drums only, is about 3 hours rather than 16.
+
+**Same result?** With Demucs's random nudge switched off, GPU against CPU
+differ by 119 dB below the stem: rounding. With the nudge on, any two runs
+differ by about 33 dB, CPU against CPU too. Demucs shifts the audio by a
+**random** amount before separating (`shifts=1`, a quality trick). A run is
+made repeatable by fixing the random **seed**, the number the random
+choices start from. `separate.py` now does.

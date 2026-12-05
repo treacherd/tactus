@@ -6,12 +6,15 @@ track, each stem written as a WAV beside a note of how long it took.
 htdemucs_ft is a bag of four models, one fine-tuned per stem (drums, bass,
 other, vocals); only the ones asked for are run. Each takes the whole mix
 and returns all four stems, but only its own is kept -- the one it was tuned
-for. On the CPU for now (--device).
+for. On the GPU (MPS) by default, through mps_fix (macOS 14's MPS refuses
+Demucs's long convolutions; they are run in pieces), so outside Claude Code's
+sandbox, which hides the GPU; --device cpu for the CPU.
 """
 
 import argparse
 import json
 import os
+import random
 import sys
 import time
 from pathlib import Path
@@ -24,18 +27,22 @@ import torch
 from demucs.apply import apply_model
 from demucs.pretrained import get_model
 
+import mps_fix
+
 
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("track")
     ap.add_argument("outdir")
     ap.add_argument("--stems", default="drums,bass")
-    ap.add_argument("--device", default="cpu", help="cpu, or mps (the GPU: PyTorch 2.7's MPS refuses Demucs's first layer, a conv1d over 344k samples)")
+    ap.add_argument("--device", default="mps", help="mps (the GPU, default) or cpu")
     a = ap.parse_args()
 
     if a.device == "mps" and not torch.backends.mps.is_available():
         sys.exit("FATAL: no GPU (MPS). Inside Claude Code's sandbox it is hidden: run outside it.")
     dev = torch.device(a.device)
+    if a.device == "mps":
+        mps_fix.patch()
 
     bag = get_model("htdemucs_ft")
     want = a.stems.split(",")
@@ -63,6 +70,10 @@ def main() -> None:
     for s in want:
         i = bag.sources.index(s)
         model = bag.models[bag.weights.index([1.0 if j == i else 0.0 for j in range(len(bag.sources))])]
+        # Demucs nudges the audio by a RANDOM amount before separating (shifts=1,
+        # a quality trick), so two runs differ by ~33 dB below the stem. A fixed
+        # seed makes a run repeatable.
+        random.seed(0)
         t = time.perf_counter()
         with torch.no_grad():
             y = apply_model(model, x, device=dev, shifts=1, split=True, overlap=0.25, progress=False)
