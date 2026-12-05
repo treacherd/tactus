@@ -475,6 +475,43 @@ Each rule came from a case that fooled a simpler tracker:
 | tactus's low-band onsets, its steering today | 55% | 26% |
 | tactus's own beats today | 37% | 23% |
 
+**Seven tracks is a small test.** Cross-validation runs the whole test five
+times. Each time, a different fifth of the tracks is held out and a fresh
+network learns from the rest, so every track is scored once by a network
+that never heard it. Over all 31 tracks the network's kicks alone gave
+**95% right, 5% offbeat**. Two tracks failed:
+
+- Mosh 2 (29% right, 71% offbeat);
+- Till The End (0% right, 100% offbeat).
+
+The network was not wrong on either. Till The End is a broken beat at
+142 bpm, with kicks on 1 and on the "2&": 141 labelled kicks on the beat,
+142 on the "&". **From the kicks alone the beat is a coin toss.** Mosh 2
+is the same case.
+
+The claps on 2 and 4 settle it. As equal votes, though, they cost On Deck
+25 points. A clap counted as **a quarter of a kick** settles a broken
+pattern without leading. The tracker also counts its evidence by weight,
+not by number: a breakdown of claps alone holds the beat but cannot
+re-lock it.
+
+| what steers the beat (all 31 tracks, cross-validated) | beat right | on the offbeat |
+|---|---|---|
+| the network's kicks | 95% | 5% |
+| the network's kicks and claps, as equals | 98% | 1% |
+| **the network's kicks, and claps at a quarter** | **99%** | **0%** |
+| tactus's low-band onsets | 55% | 27% |
+| tactus's own beats today | 45% | 21% |
+
+Each tracker has a beat on 99% of the beats; the rest is intros before the
+first kick. Two tracks are below 97%:
+
+- On Deck (92%): sparse ghost kicks in the intro.
+- Nobody Move (89%): a 20 s breakdown with no kicks, where the network
+  called 21 other low hits "kick" and the tracker followed them. These are
+  the 1-3% of bass and low notes called kick. More tracks to learn from is
+  the fix for that, not the tracker.
+
 **The network found the label fault itself.** In round 1, of hits labelled
 clap on the held-out tracks, the network called 51% hat. Those were groups
 on the "&" that ADTOF heard as hi-hat in every hit *and* as snare. A
