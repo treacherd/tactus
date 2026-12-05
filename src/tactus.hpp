@@ -36,8 +36,9 @@ const char* bands_name(uint8_t bands);  // "low+high", "" for none
 // be several -- a clap and a snare are often layered, a hat often lands on a
 // kick. Perc is every other percussive hit: rims, toms, shakers, glitches.
 // A hit with none (0) is something else: the bassline, a stab, a chord.
-// Named by the physics of the hit for now (Detector, "names"); a trained
-// classifier is to fill the same names later (plan.md, phase 6).
+// Kick is named by the trained network (hitnet.hpp), with Config::steer
+// Network; the rest still by the physics of the hit (Detector, "names"), as
+// kick is with Onsets.
 enum Hit : uint8_t { Kick = 1, Clap = 2, Snare = 4, Hat = 8, OpenHat = 16, Perc = 32 };
 const char* hits_name(uint8_t hits);  // "kick+hat", "" for none
 

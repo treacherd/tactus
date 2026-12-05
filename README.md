@@ -94,7 +94,7 @@ and refuses if no audio system answers.
 | `beat` | position in the bar, 0-3. Which one is "1" is not known yet (plan: the network) |
 | `strength` | 0-1, how sudden the hit was against the band's biggest rise of the last minute |
 | `level` | low, mid, high: how LOUD each band got over the hit's first 40 ms, in dB against that band's loudest (0 = as loud as the loudest kicks, −6 = half as loud; −60 for a bare beat). What tells a kick from the bassline: strength cannot (plan.md, Decided) |
-| `hits` | what the hit was, by name -- the kit only: `kick`, `clap`, `snare`, `hat`, `ohat` (open hat), `perc` (rims, toms, shakers, glitches), joined by `+`; `""` for anything else (the bassline, a stab) and for a bare beat. Clap and snare come together: the physics cannot tell them apart. Named from the physics of each hit for now, rough on purpose (plan.md, "Hit names") |
+| `hits` | what the hit was, by name -- the kit only: `kick`, `clap`, `snare`, `hat`, `ohat` (open hat), `perc` (rims, toms, shakers, glitches), joined by `+`; `""` for anything else (the bassline, a stab) and for a bare beat. Clap and snare come together: the physics cannot tell them apart. `kick` is named by the trained network (93% of kicks on tracks it never heard, 88% of its kicks real); the rest from the physics of each hit, rough on purpose (plan.md, "Hit names") |
 | `centre` | where the hit sits in frequency, Hz: the centre of the power that arrived in the bands it fired in (a kick ~75, a clap ~450, a hat ~5000) |
 | `decay` | low, mid, high: how far each band fell, dB, from the hit's peak to the end of its 40 ms hold -- a click falls far, an open hat hardly at all |
 | `bands` | where it hit: `low` (kick, bass), `mid` (clap, snare, rim), `high` (hats) |

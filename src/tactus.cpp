@@ -20,6 +20,8 @@ namespace {
 // onsets in different bands this close together are one hit (a kick and a
 // hat that peak a frame apart)
 constexpr double kMerge = 0.015;
+// how near an onset must be to a kick the network heard to be named kick
+constexpr double kKickNear = 0.020;
 
 OnsetPick pick_from(const Config& c) {
   OnsetPick p;
@@ -299,7 +301,18 @@ struct Detector::Impl {
   HitNet net;
   std::array<float, static_cast<size_t>(HitNet::kFrames) * Mel::kBands> heard{};
   float back2[2] = {0, 0}, back1[2] = {0, 0};
-  double last_hit[2] = {-1e300, -1e300};
+  // per output, the peak waiting out net_gap: a larger one within it takes
+  // its place (as the training's peak picking keeps the larger), so a small
+  // false peak just before a kick cannot shut the kick out
+  struct Peak {
+    double t = 0;
+    float v = 0;
+    bool open = false;
+  } waiting[2];
+  // the kicks it heard, by when each began, kept until an onset claims one
+  // or they are a second old: what names an onset kick
+  Ring<double, 16> net_kicks;
+  double newest = -1e300;  // when a hit the newest answer is about began
 
   explicit Impl(const Config& c)
       : cfg(c), frontend(c.sample_rate, pick_from(c)), pll(pll_from(c)), sections(cfg), mel(c.sample_rate) {}
@@ -327,17 +340,46 @@ struct Detector::Impl {
     for (int i = 0; i < K; ++i) frames[i] = heard.data() + ((f - (K - 1) + i) % K) * B;
     float p[HitNet::kOutputs];
     net.run(frames, p);
-    const double peak = mel.time() - mel.hop() / cfg.sample_rate - net.look_ms() / 1000.0 + cfg.net_shift;
+    newest = mel.time() - net.look_ms() / 1000.0 + cfg.net_shift;
+    const double peak = newest - mel.hop() / cfg.sample_rate;
     const int which[2] = {HitNet::Kick, HitNet::Clap};
     for (int j = 0; j < 2; ++j) {
+      Peak& w = waiting[j];
       const float a = back2[j], b = back1[j], c = p[which[j]];
-      if (b >= cfg.net_threshold && b >= a && b > c && peak - last_hit[j] >= cfg.net_gap) {
-        last_hit[j] = peak;
-        pll.update(peak, j == 0 ? 1.0 : cfg.clap_weight);
+      if (b >= cfg.net_threshold && b >= a && b > c) {
+        if (w.open && peak - w.t < cfg.net_gap) {
+          if (b > w.v) {  // the larger takes its place
+            if (j == 0) unhear(w.t);
+            w.t = peak;
+            w.v = b;
+            if (j == 0) hear_kick(peak);
+          }
+        } else {
+          if (w.open) steer(j, w.t);
+          w = {peak, b, true};
+          if (j == 0) hear_kick(peak);
+        }
+      }
+      // a peak that has waited out the gap steers the beat
+      if (w.open && newest - w.t >= cfg.net_gap) {
+        steer(j, w.t);
+        w.open = false;
       }
       back2[j] = b;
       back1[j] = c;
     }
+  }
+
+  void steer(int j, double t) { pll.update(t, j == 0 ? 1.0 : cfg.clap_weight); }
+
+  // a kick heard, for an onset to be named by; and one taken back
+  void hear_kick(double t) {
+    while (!net_kicks.empty() && (net_kicks.full() || net_kicks.front() < t - 1.0)) net_kicks.pop_front();
+    net_kicks.push_back(t);
+  }
+  void unhear(double t) {
+    for (size_t i = 0; i < net_kicks.size(); ++i)
+      if (net_kicks.at(i) == t) net_kicks.at(i) = -1e300;
   }
 
   template <class T>
@@ -367,14 +409,21 @@ struct Detector::Impl {
   // - PERC: what is left that is percussive: a mid or high hit, not a pure
   //   tone, falling fast, and not faint. Stabs and chords are tonal and
   //   ring, the bassline is low: they get no name.
-  uint8_t name(const Held& h) const {
+  //
+  // With the network (Config::steer Network), KICK is the network's instead
+  // (heard_kick): on 42 library tracks it never heard, 93% of the answer
+  // key's kicks named, 88% of its kicks real, where the physics named 14%,
+  // 32% real (docs/training_notes.md, step 6.3).
+  uint8_t name(const Held& h, bool net_kick) const {
     const Event& e = h.e;
     const float* lv = e.level;
     const float* fl = h.flat;
     const float dec_mid = std::max(0.0f, h.peak_db[1] - h.end_db[1]);
     const float dec_high = std::max(0.0f, h.peak_db[2] - h.end_db[2]);
     uint8_t hits = 0;
-    if ((e.bands & Low) && lv[0] >= cfg.kick_db && (fl[1] >= 0.5f || lv[0] >= -3.0f)) hits |= Kick;
+    if (cfg.steer == Config::Steer::Network ? net_kick
+                                             : (e.bands & Low) && lv[0] >= cfg.kick_db && (fl[1] >= 0.5f || lv[0] >= -3.0f))
+      hits |= Kick;
     const bool kick = hits & Kick;
     const bool bright = h.centre[1] >= 2000.0f && lv[1] >= -8.0f && lv[2] >= -11.0f && dec_high <= 8.0f;
     const bool ringing_noise = fl[1] >= 0.8f && lv[1] >= -12.0f && dec_high <= 4.0f;
@@ -392,13 +441,31 @@ struct Detector::Impl {
     return hits;
   }
 
+  // whether the network heard a kick begin within kKickNear of `t`, the
+  // front onset's time: one it has -- each names one onset, the nearest
+  // (none still held is nearer) -- or one it is hearing now: its newest
+  // answer over the threshold, about a hit then, its peak not confirmed yet
+  // (the hold, 40 ms, is only a few ms longer than the network takes)
+  bool heard_kick(double t) {
+    for (size_t i = 0; i < net_kicks.size(); ++i) {
+      const double k = net_kicks.at(i), d = std::fabs(k - t);
+      if (d > kKickNear) continue;
+      bool nearer = false;
+      for (size_t o = 1; o < onsets.size() && !nearer; ++o) nearer = std::fabs(onsets.at(o).e.time - k) < d;
+      if (nearer) continue;
+      net_kicks.at(i) = -1e300;  // claimed
+      return true;
+    }
+    return back1[0] >= cfg.net_threshold && std::fabs(newest - t) <= kKickNear;
+  }
+
   // an onset leaving the hold: its decay and its names
-  Event finish(const Held& h) const {
+  Event finish(const Held& h) {
     Event e = h.e;
     for (int b = 0; b < 3; ++b) {
       e.decay[b] = std::max(0.0f, h.peak_db[b] - h.end_db[b]);
     }
-    e.hits = name(h);
+    e.hits = name(h, cfg.steer == Config::Steer::Network && heard_kick(e.time));
     return e;
   }
 

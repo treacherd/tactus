@@ -17,6 +17,16 @@ last:
   timing   how far the right beats sit from the grid, ms: the median and the
            90th percentile of the distance
 
+And the kicks, by name (Event::hits): with the network steering, its kicks
+name them; with the onsets, the physics does, as before:
+
+  key found  of the answer key's kicks (kickref.py), the share with a tactus
+             event named kick within 25 ms
+  real       of tactus's kick events, the share on a kick our labels or
+             ADTOF (on the mix) found, within 25 ms
+  ceiling    of the answer key's kicks, the share with ANY tactus event
+             within 25 ms: naming cannot find more than that
+
 A beat goes out at the hit's time when it has a hit on it, and the grid's
 prediction when it is bare: these are the times a program receives. Each
 steering's constant delay is measured over a group's tracks and removed, as
@@ -59,12 +69,30 @@ BPM_MIN, BPM_MAX = 118, 132   # tactus's Config
 STEERS = ("network", "onsets")
 
 
-def events(audio: Path, steer: str) -> np.ndarray:
+WIN = 0.025          # s, a kick event on a kick
+
+
+def events(audio: Path, steer: str) -> list[dict]:
     r = subprocess.run([str(BIN), "file", str(audio), "--steer", steer], capture_output=True, text=True)
     if r.returncode:
         raise SystemExit(f"FATAL: tactus on {audio}: {r.stderr.strip()[:300]}")
-    ev = [json.loads(l) for l in r.stdout.splitlines() if l.strip()]
-    return np.array([e["t"] for e in ev if e["kind"] in ("beat", "beat+onset")])
+    return [json.loads(l) for l in r.stdout.splitlines() if l.strip()]
+
+
+def within(ts: np.ndarray, t: np.ndarray, win: float) -> np.ndarray:
+    """For each of t, whether some ts is within win of it."""
+    if not len(ts):
+        return np.zeros(len(t), bool)
+    i = np.clip(np.searchsorted(ts, t), 1, max(1, len(ts) - 1))
+    return np.minimum(np.abs(ts[np.minimum(i, len(ts) - 1)] - t), np.abs(ts[i - 1] - t)) <= win
+
+
+def kicks(r: dict, steer: str) -> dict:
+    ev = r["events"][steer]
+    named = np.array(sorted(e["t"] for e in ev if "kick" in e["hits"].split("+")))
+    hits = np.array(sorted(e["t"] for e in ev if e["kind"] != "beat"))
+    key, real = r["key_kicks"], r["real_kicks"]
+    return {"found": within(named, key, WIN), "real": within(real, named, WIN), "ceiling": within(hits, key, WIN)}
 
 
 def run(out: Path, k: str, entry: dict) -> dict:
@@ -78,11 +106,16 @@ def run(out: Path, k: str, entry: dict) -> dict:
                                 "-c:a", "pcm_s24le", str(mix)], capture_output=True, text=True)
             if r.returncode:
                 raise SystemExit(f"FATAL: ffmpeg on {src}: {r.stderr.strip()[:300]}")
-        beats = {s: events(mix, s) for s in STEERS}
+        ev = {s: events(mix, s) for s in STEERS}
+    beats = {s: np.array([e["t"] for e in ev[s] if e["kind"] in ("beat", "beat+onset")]) for s in STEERS}
+    key = np.array(sorted(t for t, v in json.loads((d / "kicks_ref.json").read_text()) if v >= 0.8))
+    lab = json.loads((d / "labels.json").read_text())["hits"]
+    real = np.array(sorted([h["t"] for h in lab if "kick" in h.get("names", [])] +
+                           json.loads((d / "adtof_mix.json").read_text())["hits"].get("kick", [])))
     b = json.loads((d / "beats.json").read_text())
     grid = np.array(b["grid"]["times"])
     grid = grid[(grid >= b["beats"][0] - 0.01) & (grid <= b["beats"][-1] + 0.01)]
-    return {"key": k, "grid": grid, "beats": beats}
+    return {"key": k, "grid": grid, "beats": beats, "events": ev, "key_kicks": key, "real_kicks": real}
 
 
 def phase(times: np.ndarray, grid: np.ndarray) -> np.ndarray:
@@ -169,6 +202,25 @@ def main() -> None:
                     f"**{np.median(err):.0f} / {np.quantile(err, 0.9):.0f}**" if len(err) else "-"]
         lines += ["| " + " | ".join(row) + " |", "",
                   "Constant delays removed (ms): " + ", ".join(f"{s} {v * 1000:+.1f}" for s, v in delay.items()), ""]
+        lines += ["Kicks, by name: " + "; ".join(f"{s} -- key found / real" for s in STEERS) + "; ceiling", "",
+                  "| track | " + " | ".join(f"{s}: found / real" for s in STEERS) + " | ceiling |",
+                  "|---" * (2 + len(STEERS)) + "|"]
+        tk = {s: [] for s in STEERS}
+        for r in grp:
+            row = [r["key"][:38]]
+            for s in STEERS:
+                c = kicks(r, s)
+                tk[s].append(c)
+                row.append(f"{np.mean(c['found']):.0%} / {np.mean(c['real']):.0%}" if len(c["found"]) and len(c["real"]) else "-")
+            row.append(f"{np.mean(kicks(r, STEERS[0])['ceiling']):.0%}" if len(r["key_kicks"]) else "-")
+            lines.append("| " + " | ".join(row) + " |")
+        row = ["**ALL** (kicks weighted alike)"]
+        for s in STEERS:
+            f = np.concatenate([c["found"] for c in tk[s]])
+            rl = np.concatenate([c["real"] for c in tk[s]])
+            row.append(f"**{np.mean(f):.1%} / {np.mean(rl):.1%}** of {len(f)}")
+        row.append(f"**{np.mean(np.concatenate([c['ceiling'] for c in tk[STEERS[0]]])):.1%}**")
+        lines += ["| " + " | ".join(row) + " |", ""]
     (HERE / "data" / "trial" / "steer.md").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
 

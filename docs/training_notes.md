@@ -747,6 +747,60 @@ later than the kicks would. That is left for the bench.
   - Vern Faces and No File, 93%.
 - **Speed.** The network takes `tactus file` from 446x to 21x real time:
   about 5% of a core live.
-- **Hit names** (`Event::hits`) still come from the physics of each hit.
-  The section layer's breakdowns and drops are read from kick names, so
-  naming kicks by the network is the next small step it suggests.
+
+#### Kicks named by the network
+
+`Event::hits` named a kick from the physics of the hit:
+- a low hit near the loudest;
+- with an attack that rose as noise.
+
+On the pilot that named 18% of the answer key's kicks, and 36% of its kicks
+were real. The section layer reads its breakdowns and drops from kick names,
+so the same weakness ran through them.
+
+Now, with the network steering, its kicks name them:
+- **Kept for naming.** Each kick the network hears is kept for a second.
+- **Matched.** An onset leaving the 40 ms hold is a kick if one of the
+  network's kicks began within 20 ms of it. Each kick names one onset, the
+  nearest.
+- **Peaks not yet confirmed.** The network takes only a few ms less than
+  the hold to answer, so a peak not yet confirmed counts too: the newest
+  answer over 0.5, about a hit then.
+- **The physics still names** claps, hats and perc. The user: "perc vs clap
+  shouldn't be too important, as long as kick is mostly right".
+
+**One fix found on the way.** The first version took the first peak and
+ignored any other for 100 ms. A small false peak just before a kick then
+shut the kick out: on Turnin' Off The Decks, the network heard 86% of the
+kicks and 66% were named.
+
+Now a peak waits out the 100 ms, and a larger one inside it takes its place,
+as the training's peak picking keeps the larger. Naming uses the waiting
+peak at once; the beat takes it once it has waited, which loses nothing,
+since the loop takes hits that arrive late. Turnin' Off went from 66% named
+to 81%, and No File from 82% to 97%.
+
+| kicks, `train/steer.py` | network: answer key's kicks named / kicks real | physics (as before) | any event there (the ceiling) |
+|---|---|---|---|
+| pilot, trained on (24) | **99.4% / 99.4%** | 18.3% / 36.2% | 99.6% |
+| pilot, held out (7) | **96.4% / 99.0%** | 16.4% / 35.8% | 99.5% |
+| library, **never heard** (42) | **92.9% / 88.4%** | 14.0% / 32.3% | 99.5% |
+
+What is left on the library is the network's own:
+- **Kicks it does not hear.** On Unforgettable, Overload Bumpies and Give
+  Her The D it hears only 54-66% of the kicks; a third to a half of those
+  misses peak between 0.2 and 0.5.
+- **False kicks.** On Melhor Som, Vidro Fume and No File it calls extra
+  kicks, and 65% of its kicks are real.
+
+It learned from 24 tracks; the library run gives it about 300. That is the
+next step. The beat hardly cares: it is right 98% of the time even on
+these tracks.
+
+On `test_104` (the scenelab run found tactus naming a kick on only about
+one beat in two there):
+
+| | beats with a kick named | kicks off the beat |
+|---|---|---|
+| network | **65%** | **2** |
+| physics | 30% | 122 |
