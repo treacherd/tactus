@@ -22,9 +22,8 @@ sound, group_means.npy (the track's kit, as fingerprints).
    sit close together. PCA squeezes the 1,088 numbers of a fingerprint into
    the 16 that vary most. HDBSCAN then finds the dense clusters and leaves
    a hit that is like nothing else unlabelled (group -1).
-4. NAMES. Each group is named from what it is like (name(), describe()):
-   the kick from its low end, a clap and a hat from how noisy they are and
-   how they ring, perc for the rest, and nothing for a near pure tone.
+4. NAMES. Each group is named from what it is like (describe()) and from
+   ADTOF's vote on its hits (adtof_drums.json, if there): name() says how.
 5. THE BAR. Each hit's place on the fitted grid: bar, beat, sixteenth, and
    how far off the sixteenth in ms. Bar 1 is the music's own first sound,
    not Beat This!'s downbeat (step 3).
@@ -90,21 +89,40 @@ def fingerprints(x: np.ndarray, times: np.ndarray) -> tuple[np.ndarray, np.ndarr
     return np.array(prints), np.array(levels)
 
 
-def describe(x: np.ndarray, times: np.ndarray, prints: np.ndarray) -> dict:
+def physics(S: np.ndarray, times: np.ndarray, prints: np.ndarray) -> np.ndarray:
+    """Each hit's physics, four numbers per hit (columns: low, centre,
+    flatness, ring_ms) -- what describe() summarises per group, and what a
+    hit can be characterised by without a name."""
+    f_mel = librosa.mel_frequencies(n_mels=MELS + 2, fmin=30, fmax=16000)[1:-1]
+    f = librosa.fft_frequencies(sr=SR, n_fft=1024)
+    mid, high = (f >= 300) & (f < 16000), (f >= 5000) & (f < 16000)
+    out = np.zeros((len(times), 4))
+    for i, (t, pr) in enumerate(zip(times, prints)):
+        spec = (10 ** (pr / 10)).sum(1)
+        f0 = int(round(t * SR / HOP_PRINT))
+        new = np.maximum(S[:, f0: f0 + 6] - S[:, max(0, f0 - 5)][:, None], 1e-12)[mid].mean(1)
+        e = 10 * np.log10(S[high, f0: f0 + 50].sum(0) + 1e-12)
+        pk = int(np.argmax(e[:6]))
+        out[i] = [spec[f_mel < 150].sum() / spec.sum(), (spec * f_mel).sum() / spec.sum(),
+                  np.exp(np.mean(np.log(new))) / np.mean(new),
+                  int(np.argmax(np.r_[e[pk:] < e[pk] - 20, True])) * 5]
+    return out
+
+
+def describe(S: np.ndarray, times: np.ndarray, prints: np.ndarray) -> dict:
     """What a group of hits is like, from its members (medians, so one odd
     hit does not move it):
     - low: the share of the arrived energy below 150 Hz (the kick's band)
     - centre: where the arrived energy sits, Hz
-    - flatness, 300 Hz-8 kHz, of what arrived in its first 30 ms: 0 is a pure
+    - flatness, 300 Hz-16 kHz, of what arrived in its first 30 ms: 0 is a pure
       tone (a stab, a pitched blip), 1 is white noise (a clap, a hat)
     - ring: how long the 5-16 kHz part takes to fall 20 dB from its peak, ms
       (up to 250): an open hat rings, a closed one does not"""
     f_mel = librosa.mel_frequencies(n_mels=MELS + 2, fmin=30, fmax=16000)[1:-1]
     pw = 10 ** (prints.mean(0) / 10)
     spec = pw.sum(1)
-    S = np.abs(librosa.stft(x, n_fft=1024, hop_length=HOP_PRINT)) ** 2
     f = librosa.fft_frequencies(sr=SR, n_fft=1024)
-    mid, high = (f >= 300) & (f < 8000), (f >= 5000) & (f < 16000)
+    mid, high = (f >= 300) & (f < 16000), (f >= 5000) & (f < 16000)
     flats, rings = [], []
     for t in times:
         f0 = int(round(t * SR / HOP_PRINT))
@@ -119,30 +137,80 @@ def describe(x: np.ndarray, times: np.ndarray, prints: np.ndarray) -> dict:
 
 
 def name(g: dict) -> list[str]:
-    """A group's names, from what it is like -- tactus's six, for the kit
-    only. Rough on purpose, and read off one track (Drivin Me Crazy): the
-    pilot's 20 tracks and ADTOF check them. A group can carry two names (a
-    kick with a clap on it).
-    - kick: 40% or more of it below 150 Hz
-    - clap (clap and snare, as in tactus): noisy (flatness 0.35+), ringing
-      75 ms+, centred 1-4 kHz -- or on a kick, where the kick moves the centre
-    - hat: very noisy (0.5+), centred above 3 kHz; open (ohat) if it rings
-      60 ms+
-    - perc: the rest that is percussive (flatness 0.1+)
-    - nothing: near a pure tone -- a stab or a pitched blip, as tactus
-      leaves stabs unnamed"""
+    """A group's names -- tactus's six, for the kit only -- from what it is
+    like and from ADTOF's vote (g["adtof"]: the share of the group's hits
+    ADTOF marks as each of its classes, on the drum stem). A group can carry
+    two names (a kick with a clap on it). Read off the pilot's first tracks
+    (2026-12-05): physics alone took offbeat hats centred at 3-4 kHz for
+    claps and hats centred at 9 kHz for perc, and bass leaking into the drum
+    stem for kicks; ADTOF's vote mends all three.
+    - kick: 40% or more of it below 150 Hz, and ADTOF hears a kick in most
+      of its hits -- or a snare: ADTOF misses a kick under a clap
+    - clap (clap and snare, as in tactus): ADTOF hears a snare in most of
+      its hits (it has no clap; a clap comes out as its snare)
+    - hat: centred above 5 kHz, or above 2.5 kHz with ADTOF hearing a hat;
+      open (ohat) if its top end rings 60 ms+
+    - perc: the rest that is percussive (flatness 0.1+). ADTOF calls perc
+      hi-hat too, so its hat vote alone does not make a hat
+    - nothing: near a pure tone -- a stab, a pitched blip, the bass
+      Without ADTOF's vote, physics alone (the rules of the first track)."""
+    a = g.get("adtof")
+    if a is None:
+        return name_physics(g)
+    names = []
+    if g["low"] >= 0.4 and (a["kick"] >= 0.5 or a["snare"] >= 0.5):
+        names.append("kick")
+    if a["snare"] >= 0.5:
+        names.append("clap")
+    if names:
+        return names
+    if g["centre"] >= 5000 or (g["centre"] >= 2500 and a["hihat"] >= 0.5):
+        return ["ohat" if g["ring_ms"] >= 60 else "hat"]
+    if g["flatness"] >= 0.1:
+        return ["perc"]
+    return []
+
+
+def name_physics(g: dict) -> list[str]:
+    """Physics alone, the first track's rules: kick 40%+ below 150 Hz; hat
+    centred above 5 kHz, or above 3 kHz and very noisy; clap noisy and
+    ringing, centred 1-4 kHz; perc the rest that is percussive."""
     names = []
     kick = g["low"] >= 0.4
     if kick:
         names.append("kick")
+    hat = not kick and (g["centre"] >= 5000 or (g["flatness"] >= 0.5 and g["centre"] >= 3000))
     noisy_ring = g["flatness"] >= 0.35 and g["ring_ms"] >= 75
-    if noisy_ring and (kick or 1000 <= g["centre"] <= 4000):
+    if not hat and noisy_ring and (kick or 1000 <= g["centre"] <= 4000):
         names.append("clap")
-    elif not kick and g["flatness"] >= 0.5 and g["centre"] >= 3000:
+    elif hat:
         names.append("ohat" if g["ring_ms"] >= 60 else "hat")
     elif not kick and g["flatness"] >= 0.1:
         names.append("perc")
     return names
+
+
+def adtof_votes(d: Path, times: np.ndarray, group: np.ndarray) -> dict | None:
+    """Per group, the share of its hits ADTOF (adtof_drums.json) marks as
+    each class within 25 ms, once ADTOF's clock is put on ours (the median
+    offset of its hits from our nearest onsets)."""
+    f = d / "adtof_drums.json"
+    if not f.exists():
+        return None
+    a = {k: np.array(v) for k, v in json.loads(f.read_text())["hits"].items()}
+    every = np.concatenate([v for v in a.values() if len(v)] or [np.array([])])
+    if not len(every) or not len(times):
+        return None
+    dd = np.array([times[np.argmin(np.abs(times - t))] - t for t in every])
+    dd = dd[np.abs(dd) <= 0.05]
+    shift = float(np.median(dd)) if len(dd) else 0.0
+    out = {}
+    for g in set(group.tolist()):
+        ts = times[group == g]
+        out[int(g)] = {c: round(float(np.mean([len(a.get(c, [])) > 0 and np.min(np.abs(a[c] + shift - t)) <= 0.025
+                                               for t in ts])), 2)
+                       for c in ("kick", "snare", "tom", "hihat", "cymbal")}
+    return out
 
 
 def main() -> None:
@@ -153,7 +221,15 @@ def main() -> None:
     d = Path(a.dir)
     x = load_mono(d / "drums.wav")
     beats = json.loads((d / "beats.json").read_text())
-    P, c = beats["grid"]["period"], beats["grid"]["start"]
+    gr = beats["grid"]
+    grid = np.array(gr["times"]) if "times" in gr else gr["start"] + gr["period"] * np.arange(int(1e4))
+
+    def beat_no(t):
+        """beats since grid beat 0, fractional; the grid may bend (beats.py)"""
+        return np.interp(t, grid, np.arange(len(grid)))
+
+    def period_at(t):
+        return float(np.interp(t, grid[1:], np.diff(grid)))
 
     times = find_onsets(x)
     prints, levels = fingerprints(x, times)
@@ -166,19 +242,21 @@ def main() -> None:
     mix = load_mono(Path(beats["track"]))
     env = np.sqrt(np.convolve(mix ** 2, np.ones(441) / 441, "same"))[::441]
     first = int(np.argmax(env > 10 ** (-40 / 20))) * 0.01
-    bar_offset = int(round((first - c) / P)) % 4
+    bar_offset = int(round(float(beat_no(first)))) % 4
 
     hits = []
     for t, g, lv in zip(times, group, levels):
-        q = (t - c) / P * 4                     # sixteenths since grid beat 0
+        q = float(beat_no(t)) * 4               # sixteenths since grid beat 0
         s = int(round(q))
         b = s // 4 - bar_offset
         hits.append({"t": round(float(t), 4), "group": int(g), "level_db": round(float(lv), 1),
                      "bar": b // 4 + 1, "beat": b % 4 + 1, "six": "1e&a"[s % 4],
-                     "off_ms": round((q - s) * P / 4 * 1000, 1)})
+                     "off_ms": round((q - s) * period_at(t) / 4 * 1000, 1)})
 
     groups = {}
     means = []
+    votes = adtof_votes(d, times, group)
+    S = np.abs(librosa.stft(x, n_fft=1024, hop_length=HOP_PRINT)) ** 2   # power, for describe()
     for g in sorted(set(group)):
         idx = np.where(group == g)[0]
         pos = {}
@@ -188,12 +266,18 @@ def main() -> None:
         groups[int(g)] = {"hits": int(len(idx)), "level_db": round(float(np.median(levels[idx])), 1),
                           "positions": dict(sorted(pos.items(), key=lambda kv: -kv[1])[:6]),
                           "off_ms_sd": round(float(np.std([hits[i]["off_ms"] for i in idx])), 1)}
-        groups[int(g)].update(describe(x, times[idx], prints[idx]))
+        groups[int(g)].update(describe(S, times[idx], prints[idx]))
+        if votes is not None:
+            groups[int(g)]["adtof"] = votes[int(g)]
         # a hit in no group is not named: it is left out of training, not guessed
         groups[int(g)]["names"] = name(groups[int(g)]) if g >= 0 else []
         for i in idx:
             hits[i]["names"] = groups[int(g)]["names"]
         means.append(prints[idx].mean(0))
+    # every hit's own physics too, grouped or not (the user, 2026-12-05: a hit
+    # can be characterised rather than named)
+    for h, (lo, ce, fl, ri) in zip(hits, physics(S, times, prints)):
+        h.update({"low": round(float(lo), 2), "centre": int(ce), "flat": round(float(fl), 2), "ring_ms": int(ri)})
     np.save(d / "group_means.npy", np.array(means))
     (d / "labels.json").write_text(json.dumps({"bar_offset": bar_offset, "first_sound": first,
                                                 "pca_explained": round(float(pca.explained_variance_ratio_.sum()), 3),
