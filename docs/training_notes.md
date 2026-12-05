@@ -205,3 +205,88 @@ cleanly to 1 beat (or 2 where one is missing), then fit the line.
   returns after a breakdown), with Beat This!'s vote as a check. A track
   where the two disagree is flagged.
 - The silent lead-in is left unlabelled.
+
+## Step 4: labels from the drum stem (2026-12-05)
+
+**What.** Three scripts:
+
+- `labels.py`: every hit on the drum stem, grouped with its repeats,
+  named, and placed on the bar.
+- `adtof.py`: the second opinion, ADTOF's transcription.
+- `check.py`: scores the labels against ADTOF and the answer key.
+
+Steps, in order (`labels.py`'s header has the detail):
+
+1. **Onsets.** Spectral flux (how much louder each band got since a moment
+   ago) every 2.9 ms. Each peak is moved back to where the sound starts.
+   Offline, the peak picker can look ahead: 2,454 hits.
+2. **Fingerprints.** What *arrived* in each hit's first 80 ms: the power
+   after the onset less what was ringing just before, as 64 bands x 17
+   frames.
+3. **Groups.** **PCA** squeezes each fingerprint's 1,088 numbers into the 16
+   that vary most (keeping 87% of the variation). **HDBSCAN** then finds the
+   dense clusters, which are a sample's repeats, and leaves a hit like
+   nothing else ungrouped.
+4. **Names.** From each group's medians: how much sits below 150 Hz, how
+   noisy it is (**spectral flatness**, 0 a pure tone, 1 white noise), and
+   how long its top end rings.
+5. **The bar.** Each hit's bar, beat and sixteenth on step 3's grid.
+
+**A fingerprint must describe what arrived.** The first version printed
+everything audible in the 80 ms, including the tail of whatever rang before.
+In a looped pattern each position always follows the same hits, so the hats
+split into a group per sixteenth, grouped by place rather than sound.
+Subtracting what was ringing before fixed it: 40 groups became 21, and the
+offbeat hat became one group of 611 hits across all four "&"s.
+
+**What came out.** The kit (`train/data/drivin/kit.png` shows each group's
+averaged fingerprint):
+
+| name | hits | where | what it is like |
+|---|---|---|---|
+| kick | 177 + 78 | beats 1 and 3 | 91% below 150 Hz; the intro's thinner kick 56% |
+| kick + clap | 179 + 78 | beats 2 and 4 | the kick, with broad noise over it |
+| clap | 78 | 2 and 4, no kick | noisy (0.50), centred 1.9 kHz, rings 100 ms |
+| ohat | 611 | every "&" | noisy (0.60), centred 4 kHz |
+| hat | 21 | mostly beat 3 | noisy (0.62), centred 5.3 kHz, short |
+| perc | 383 | one "e" or "a" each | pitched and noisy, 700-3,000 Hz |
+| clap? | 71 + 21 | 4a; 1e | noisy (0.37, 0.54), ringing: borderline |
+| no name | 284 | 2e and 4e mostly | a pure tone (flatness 0.00), rings 240 ms |
+| no group | 473 | | left out of training, not guessed |
+
+**Scored.**
+
+| kicks, of the 358 in the answer key | found |
+|---|---|
+| tactus, live, on the mix (the morning) | 24 |
+| our labels | 356 (the 2 missed are in no group: both start a section) |
+| ADTOF, drum stem | 358 |
+| ADTOF, the full mix | 358 |
+
+- **ADTOF and our groups agree on the kick and the clap.** On kick + clap,
+  ADTOF marks a snare on 100% of the hits. On the clap alone, 99%. ADTOF
+  has no clap, so a clap comes out as its snare.
+- **They disagree on the intro's kick on 2 and 4**, which ADTOF calls a
+  snare only. Matching one intro kick from beat 1 against those hits gives
+  0.99, with the same low-end level (-15.9 against -15.7 dBFS). The clap
+  alone gives 0.37 at -58 dBFS. So the kick is there, and the clap hides it
+  from ADTOF.
+- **ADTOF calls every percussion hit a hi-hat.** Its vocabulary is a band's
+  kit (kick, snare, toms, hi-hat, cymbals), and tech house percussion falls
+  between. Its kick and snare are a strong check. Its hats are not.
+
+**Isn't this hand-written rules again?** Yes, but in a different place.
+tactus's rules must name *one* hit, *live*, from 40 ms of a *full mix*.
+These name a *group* of hundreds of clean repeats, offline, from the whole
+drum stem, with the bar position and ADTOF beside them. The network then
+learns to name single hits early in the mix, from these labels.
+
+**Questions for the ear** (from about 45 s):
+
+1. With the kick on beats 1 and 3, is there a closed hat? ADTOF hears one
+   on every such beat, but the fingerprints show nothing up top. It could
+   be the kick's click.
+2. On the "e" after beats 2 and 4, is the short pitched sound a drum or a
+   synth blip? Left unnamed until known.
+3. Is there a quiet clap or snare on the last sixteenth of the bar (4a)?
+   Named clap, but borderline.
