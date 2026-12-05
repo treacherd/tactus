@@ -24,6 +24,8 @@ sound, group_means.npy (the track's kit, as fingerprints).
    a hit that is like nothing else unlabelled (group -1).
 4. NAMES. Each group is named from what it is like (describe()) and from
    ADTOF's vote on its hits (adtof_drums.json, if there): name() says how.
+   A hit in no group is named kick or clap on its own where ADTOF backs it
+   (name_alone()); "known" lists the names whose answer it then has.
 5. THE BAR. Each hit's place on the fitted grid: bar, beat, sixteenth, and
    how far off the sixteenth in ms. Bar 1 is the music's own first sound,
    not Beat This!'s downbeat (step 3).
@@ -190,10 +192,13 @@ def name_physics(g: dict) -> list[str]:
     return names
 
 
-def adtof_votes(d: Path, times: np.ndarray, group: np.ndarray) -> dict | None:
-    """Per group, the share of its hits ADTOF (adtof_drums.json) marks as
-    each class within 25 ms, once ADTOF's clock is put on ours (the median
-    offset of its hits from our nearest onsets)."""
+ADTOF_CLASSES = ("kick", "snare", "tom", "hihat", "cymbal")
+
+
+def adtof_at(d: Path, times: np.ndarray) -> dict | None:
+    """For each hit, whether ADTOF (adtof_drums.json) marks each of its
+    classes within 25 ms, once ADTOF's clock is put on ours (the median
+    offset of its hits from our nearest onsets). None without ADTOF."""
     f = d / "adtof_drums.json"
     if not f.exists():
         return None
@@ -204,13 +209,23 @@ def adtof_votes(d: Path, times: np.ndarray, group: np.ndarray) -> dict | None:
     dd = np.array([times[np.argmin(np.abs(times - t))] - t for t in every])
     dd = dd[np.abs(dd) <= 0.05]
     shift = float(np.median(dd)) if len(dd) else 0.0
-    out = {}
-    for g in set(group.tolist()):
-        ts = times[group == g]
-        out[int(g)] = {c: round(float(np.mean([len(a.get(c, [])) > 0 and np.min(np.abs(a[c] + shift - t)) <= 0.025
-                                               for t in ts])), 2)
-                       for c in ("kick", "snare", "tom", "hihat", "cymbal")}
-    return out
+    return {c: np.array([len(a.get(c, [])) > 0 and bool(np.min(np.abs(a[c] + shift - t)) <= 0.025) for t in times])
+            for c in ADTOF_CLASSES}
+
+
+def name_alone(h: dict, at: dict, i: int) -> tuple[list[str], list[str]]:
+    """A hit in no group, named on its own -- only where ADTOF backs it, and
+    only kick and clap: (names, the names whose answer is known). HDBSCAN
+    leaves out hits that vary, and a kick varies with whatever lands on it
+    (on the pilot's first tracks most missed kicks were these). Kick: 40%+
+    of the hit below 150 Hz and ADTOF hearing a kick or a snare there; clap:
+    ADTOF hearing a snare. Its hat and perc stay unknown."""
+    names = []
+    if h["low"] >= 0.4 and (at["kick"][i] or at["snare"][i]):
+        names.append("kick")
+    if at["snare"][i]:
+        names.append("clap")
+    return names, ["kick", "clap"]
 
 
 def main() -> None:
@@ -255,7 +270,7 @@ def main() -> None:
 
     groups = {}
     means = []
-    votes = adtof_votes(d, times, group)
+    at = adtof_at(d, times)
     S = np.abs(librosa.stft(x, n_fft=1024, hop_length=HOP_PRINT)) ** 2   # power, for describe()
     for g in sorted(set(group)):
         idx = np.where(group == g)[0]
@@ -267,8 +282,8 @@ def main() -> None:
                           "positions": dict(sorted(pos.items(), key=lambda kv: -kv[1])[:6]),
                           "off_ms_sd": round(float(np.std([hits[i]["off_ms"] for i in idx])), 1)}
         groups[int(g)].update(describe(S, times[idx], prints[idx]))
-        if votes is not None:
-            groups[int(g)]["adtof"] = votes[int(g)]
+        if at is not None:
+            groups[int(g)]["adtof"] = {c: round(float(at[c][idx].mean()), 2) for c in ADTOF_CLASSES}
         # a hit in no group is not named: it is left out of training, not guessed
         groups[int(g)]["names"] = name(groups[int(g)]) if g >= 0 else []
         for i in idx:
@@ -278,12 +293,20 @@ def main() -> None:
     # can be characterised rather than named)
     for h, (lo, ce, fl, ri) in zip(hits, physics(S, times, prints)):
         h.update({"low": round(float(lo), 2), "centre": int(ce), "flat": round(float(fl), 2), "ring_ms": int(ri)})
+    # a hit in no group, named on its own where ADTOF backs it (name_alone)
+    alone = 0
+    if at is not None:
+        for i, h in enumerate(hits):
+            if h["group"] < 0:
+                h["names"], h["known"] = name_alone(h, at, i)
+                alone += bool(h["names"])
     np.save(d / "group_means.npy", np.array(means))
     (d / "labels.json").write_text(json.dumps({"bar_offset": bar_offset, "first_sound": first,
                                                 "pca_explained": round(float(pca.explained_variance_ratio_.sum()), 3),
                                                 "groups": groups, "hits": hits}, indent=1) + "\n")
     print(f"{len(times)} onsets; PCA's 16 numbers keep {pca.explained_variance_ratio_.sum():.0%} of the fingerprints' variation; "
-          f"{len(set(group)) - (1 if -1 in group else 0)} groups, {int(np.sum(group == -1))} hits in none")
+          f"{len(set(group)) - (1 if -1 in group else 0)} groups, {int(np.sum(group == -1))} hits in none "
+          f"({alone} of them named on their own: kick or clap, ADTOF backing)")
     print("  group  hits  low  centre  flat  ring  names          where")
     for g, s in groups.items():
         print(f"  {g:5d} {s['hits']:5d} {s['low']:4.2f} {s['centre']:6d} {s['flatness']:5.2f} {s['ring_ms']:4d}  "

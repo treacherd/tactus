@@ -9,7 +9,9 @@ to data/trial/.
 THE EXAMPLES. Every hit the labels named or grouped (labels.py, from the
 drum stem) is an example, its target four yes/no answers: kick, clap, hat
 (open or closed), perc. A grouped hit with no name (a pure tone) answers no
-to all four. Hits in no group are left out: unknown, not "nothing". The mix
+to all four. A hit in no group counts only for the names labels.py
+could give it on its own (kick and clap, where ADTOF backs it); its other
+answers are unknown, not "no", and are masked out of the loss. The mix
 also has onsets the drums do not -- the bassline, stabs, chords -- found by
 the same onset detector run on the mix; those more than 30 ms from any drum
 hit answer no to all four. They teach the network what is NOT a drum, which
@@ -71,7 +73,7 @@ def features(d: Path, cache: Path) -> dict:
     """The track's mel frames and its examples: (time, targets) and the
     answer key's kicks, cached."""
     f = cache / f"{d.name}.npz"
-    if f.exists():
+    if f.exists() and f.stat().st_mtime > (d / "labels.json").stat().st_mtime and f.stat().st_mtime > (d / "kicks_ref.json").stat().st_mtime:
         z = np.load(f, allow_pickle=True)
         return {k: z[k] for k in z.files}
     x = load_mono(d / "mix.wav")
@@ -87,6 +89,10 @@ def features(d: Path, cache: Path) -> dict:
             ts.append(h["t"])
             ys.append(targets(h.get("names", [])))
             ms.append([1.0] * 4)
+        elif h.get("known"):                   # in no group, named on its own: only those answers known
+            ts.append(h["t"])
+            ys.append(targets(h.get("names", [])))
+            ms.append([1.0 if n in h["known"] else 0.0 for n in NAMES])
     n_drum = len(ts)
     for t in find_onsets(x):
         if not len(t_all) or np.min(np.abs(t_all - t)) > NEG_GAP:
@@ -112,6 +118,11 @@ def features(d: Path, cache: Path) -> dict:
            "n_drum": np.array(n_drum), "n_mix": np.array(n_mix), "key": ref}
     np.savez(f, **out)
     return out
+
+
+def is_test(key: str) -> bool:
+    """Every fifth track, by its name's hash, is held out of training."""
+    return int(hashlib.sha1(key.encode()).hexdigest(), 16) % 5 == 0
 
 
 class Net(nn.Module):
@@ -184,7 +195,7 @@ def main() -> None:
     keys = sorted(k for k, e in index["tracks"].items() if e.get("status") == "done")
     t = time.perf_counter()
     tracks = {k: features(out / k, cache) for k in keys}
-    test = [k for k in keys if int(hashlib.sha1(k.encode()).hexdigest(), 16) % 5 == 0]
+    test = [k for k in keys if is_test(k)]
     train = [k for k in keys if k not in test]
     if not test or not train:
         sys.exit(f"FATAL: {len(keys)} tracks done -- too few to hold any out")
@@ -226,8 +237,9 @@ def main() -> None:
             pr = np.concatenate([torch.sigmoid(net(patches(Mte_t, torch.from_numpy(ete[i: i + 2048]).to(dev)))).cpu().numpy()
                                  for i in range(0, len(ete), 2048)])
         P, Y = pr >= 0.5, yte >= 0.5
-        full = kte < 2                         # the drum hits and the mix's other onsets: every answer known
-        r = {n: prf(P[full, j], Y[full, j]) for j, n in enumerate(NAMES)}
+        known = mte >= 0.5                     # score each name only where its answer is known
+        full = kte < 2                         # the drum hits and the mix's other onsets (not the bass notes)
+        r = {n: prf(P[full & known[:, j], j], Y[full & known[:, j], j]) for j, n in enumerate(NAMES)}
         # what the mix's non-drum onsets were called: false drums
         r["non_drum_called_drum"] = round(float(P[kte == 1].any(1).mean()), 3) if (kte == 1).any() else None
         # the bassline's notes with no kick: false kicks (tactus's old trouble)

@@ -13,8 +13,9 @@ whole mix, the same filtered. At each place the match is the NORMALISED
 CROSS-CORRELATION: how alike the two shapes are, whatever their level, 1.0
 identical. Every repeat of that sample scores near 1 even under other
 sounds, a different kick far less. Peaks over 0.8, at least 150 ms apart,
-are the key. It finds THAT kick's repeats only: a second kick sample in the
-track is not in it.
+are the key -- unless the drum stem has no kick's low end there: a
+bassline note can match a kick below 400 Hz. It finds THAT kick's repeats
+only: a second kick sample in the track is not in it.
 """
 
 import json
@@ -61,9 +62,26 @@ def main() -> None:
     w = int(0.15 * SR / step)
     mx = sliding_window_view(np.pad(n2, w, constant_values=-1), 2 * w + 1).max(1)
     pk = np.where((n2 == mx) & (n2 > 0.5))[0]
-    ref = [[round(float(p * step / SR + LEAD), 4), round(float(n2[p]), 3)] for p in pk]
+    times = pk * step / SR + LEAD
+
+    # a bassline note can have a kick's shape below 400 Hz (Eastside Sunset:
+    # 134 offbeat "kicks" with nothing in the drum stem, the bass stem up
+    # 31 dB): a match counts only if the drum stem has a kick's low end there,
+    # within 15 dB of the template kick's
+    dr, _ = sf.read(d / "drums.wav", dtype="float64", always_2d=True)
+    dr = dr.mean(1)
+    dlo = np.fft.irfft(np.fft.rfft(dr, N) * ((fr >= 30) & (fr <= 150)), N)[: len(dr)]
+    lvl = lambda t: 10 * np.log10(np.mean(dlo[max(0, int(t * SR)): int((t + 0.06) * SR)] ** 2) + 1e-12)
+    floor = lvl(t0) - 15
+    ref, dropped = [], 0
+    for t, p in zip(times, pk):
+        if n2[p] >= 0.8 and lvl(t - LEAD) < floor:
+            dropped += 1
+            continue
+        ref.append([round(float(t), 4), round(float(n2[p]), 3)])
     (d / "kicks_ref.json").write_text(json.dumps(ref) + "\n")
-    print(f"template: group {g} at {t0:.3f} s; {sum(v >= 0.8 for _, v in ref)} kicks match 0.8+")
+    print(f"template: group {g} at {t0:.3f} s; {sum(v >= 0.8 for _, v in ref)} kicks match 0.8+ "
+          f"({dropped} more matched with no kick in the drum stem: the bass, dropped)")
 
 
 if __name__ == "__main__":

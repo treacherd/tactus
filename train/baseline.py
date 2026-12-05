@@ -12,7 +12,9 @@ done track's mix.wav into tactus_mix.jsonl, and scores it:
   rest are false kicks.
 - beats: tactus's beats (bare or with an onset) against Beat This!'s grid,
   within 70 ms (the usual window), from the music's first sound to its
-  last: the share of grid beats found, and of tactus's beats that are real.
+  last: the share of grid beats found, and of tactus's beats that are real
+  -- and of its beats on the OFFBEAT, half a beat late: the tempo right,
+  the phase locked to the bassline or the open hat on the "&".
 
 Writes baseline.json into each track's folder, OUT/baseline.md, and prints
 the table.
@@ -76,6 +78,10 @@ def score(d: Path) -> dict:
     inside = tb[(tb >= first - 1) & (tb <= last + 1)]
     out["beats_found"] = round(float(np.mean([near(inside, t) <= BEAT_WIN for t in grid])), 2) if len(grid) else None
     out["beats_real"] = round(float(np.mean([near(grid, t) <= BEAT_WIN for t in inside])), 2) if len(inside) else None
+    # locked half a beat late: on the "&", where the bassline and the open hat sit
+    off = (grid[1:] + grid[:-1]) / 2
+    raw = t_beat[(t_beat >= first - 1) & (t_beat <= last + 1)]
+    out["beats_on_offbeat"] = round(float(np.mean([near(off, t) <= BEAT_WIN for t in raw])), 2) if len(raw) else None
     (d / "baseline.json").write_text(json.dumps(out, indent=1) + "\n")
     return out
 
@@ -85,8 +91,8 @@ def main() -> None:
         raise SystemExit(f"FATAL: no tactus command at {BIN} -- build it (README)")
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / "data" / "pilot"
     index = json.loads((out / "index.json").read_text())
-    lines = ["| track | key kicks | tactus named kick | its kicks real | beats found | its beats real |",
-             "|---|---|---|---|---|---|"]
+    lines = ["| track | key kicks | tactus named kick | its kicks real | beats found | its beats real | its beats on the offbeat |",
+             "|---|---|---|---|---|---|---|"]
     tot_key = tot_found = 0
     for k, e in sorted(index["tracks"].items()):
         if e.get("status") != "done":
@@ -96,7 +102,7 @@ def main() -> None:
         tot_found += s.get("key_found", 0)
         pct = lambda v: "-" if v is None else f"{v:.0%}"
         lines.append(f"| {k[:40]} | {s.get('key', 0)} | {s.get('key_found', '-')} | {pct(s.get('kick_events_real'))} | "
-                     f"{pct(s.get('beats_found'))} | {pct(s.get('beats_real'))} |")
+                     f"{pct(s.get('beats_found'))} | {pct(s.get('beats_real'))} | {pct(s.get('beats_on_offbeat'))} |")
     if tot_key:
         lines += ["", f"tactus named {tot_found} of {tot_key} answer-key kicks ({tot_found / tot_key:.0%})."]
     (out / "baseline.md").write_text("\n".join(lines) + "\n")
