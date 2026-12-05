@@ -151,8 +151,10 @@ def main() -> None:
             sys.exit(f"FATAL: no {sf}: run split.py first")
         side = json.loads(sf.read_text())["tracks"]
         missing = [k for k in keys if k not in side]
-        if missing:
-            sys.exit(f"FATAL: {len(missing)} done tracks are not in split.json (e.g. {missing[0]}): run split.py again")
+        if missing:   # labelled since split.py ran: left out, not guessed a side
+            print(f"NOTE: {len(missing)} done tracks are not in split.json and are left out "
+                  f"(e.g. {missing[0]}): run split.py to take them in", flush=True)
+            keys = [k for k in keys if k in side]
         test = [k for k in keys if side[k]["set"] == "test"]
     else:
         test = [k for k in keys if trial.is_test(k, a.fold)]

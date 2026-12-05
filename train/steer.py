@@ -201,8 +201,9 @@ def main() -> None:
             raise SystemExit(f"FATAL: no {sf}: run split.py first")
         side = {k: v["set"] for k, v in json.loads(sf.read_text())["tracks"].items()}
         missing = [r["key"] for r in rs if r["key"] not in side]
-        if missing:
-            raise SystemExit(f"FATAL: {len(missing)} tracks not in split.json (e.g. {missing[0]}): run split.py again")
+        if missing:   # labelled since split.py ran: left out, not guessed a side
+            print(f"NOTE: {len(missing)} tracks are not in split.json and are left out (e.g. {missing[0]})", flush=True)
+            rs = [r for r in rs if r["key"] in side]
         groups = {"library, held out by the split": [r for r in rs if r["key"] not in pilot and side[r["key"]] == "test"],
                   "library, learnt from": [r for r in rs if r["key"] not in pilot and side[r["key"]] == "train"],
                   "pilot, held out by the split": [r for r in rs if r["key"] in pilot and side[r["key"]] == "test"],
