@@ -7,8 +7,12 @@
 //                                 file played in real time (--from), with the
 //                                 detector on the audio thread as a program
 //                                 that links tactus would run it
+//   tactus mel IN OUT             the trained network's input (mel.hpp) for a
+//                                 file, as float32 frames of 64 bands, to check
+//                                 against the training's (train/frontend.py)
 //   tactus version
 #include "io.hpp"
+#include "mel.hpp"
 #include "spsc.hpp"
 #include "tactus.hpp"
 
@@ -33,6 +37,7 @@ void usage() {
                "usage: tactus file IN [options]\n"
                "       tactus live [--device NAME] [--channels L,R] [--seconds S] [--from FILE] [options]\n"
                "       tactus live --list\n"
+               "       tactus mel IN OUT\n"
                "       tactus version\n"
                "\n"
                "options: --state  --bpm MIN:MAX  --delay S  --tolerance S  --shift S\n"
@@ -179,6 +184,44 @@ int run_file(int argc, char** argv) {
                seconds, audio.rate, right ? "stereo" : "mono", detector.window(), detector.hop(), counts[0],
                counts[2], counts[1], s.bpm, s.confidence, took > 0 ? seconds / took : 0.0,
                detector.dropped() ? "; EVENTS DROPPED (queues full)" : "");
+  return 0;
+}
+
+// ── mel: the network's input, frame by frame, for checking ─────────────────
+
+int run_mel(int argc, char** argv) {
+  if (argc != 4) {
+    usage();
+    return 2;
+  }
+  tactus::Audio audio;
+  std::string err;
+  if (!tactus::read_audio(argv[2], audio, err)) {
+    std::fprintf(stderr, "tactus: %s\n", err.c_str());
+    return 1;
+  }
+  std::FILE* out = std::fopen(argv[3], "wb");
+  if (!out) {
+    std::fprintf(stderr, "tactus: cannot write %s\n", argv[3]);
+    return 1;
+  }
+  tactus::Mel mel(audio.rate);
+  const float* right = audio.right_or_null();
+  const size_t block = 256;  // as a program would feed it
+  for (size_t at = 0; at < audio.frames(); at += block) {
+    const size_t n = std::min(block, audio.frames() - at);
+    for (size_t used = 0; used < n;) {
+      used += mel.feed(audio.left.data() + at + used, right ? right + at + used : nullptr, n - used);
+      if (mel.ready() && std::fwrite(mel.frame(), sizeof(float), tactus::Mel::kBands, out) != tactus::Mel::kBands) {
+        std::fprintf(stderr, "tactus: write failed\n");
+        std::fclose(out);
+        return 1;
+      }
+    }
+  }
+  std::fclose(out);
+  std::fprintf(stderr, "{\"rate\":%.0f,\"hop\":%d,\"window\":%d,\"fft\":%d,\"frames\":%ld,\"level_db\":%.2f}\n",
+               audio.rate, mel.hop(), mel.window(), mel.fft_size(), mel.frames(), mel.level_db());
   return 0;
 }
 
@@ -340,6 +383,7 @@ int run_live(int argc, char** argv) {
 int main(int argc, char** argv) {
   if (argc >= 2 && std::strcmp(argv[1], "file") == 0) return run_file(argc, argv);
   if (argc >= 2 && std::strcmp(argv[1], "live") == 0) return run_live(argc, argv);
+  if (argc >= 2 && std::strcmp(argv[1], "mel") == 0) return run_mel(argc, argv);
   if (argc >= 2 && std::strcmp(argv[1], "version") == 0) {
     std::printf("tactus %s%s\n", kVersion, tactus::have_live_input() ? "" : " (no miniaudio: WAV only, no live)");
     return 0;

@@ -529,3 +529,73 @@ group's hits, on the "&", is a hat. Hat F1 went from 0.74 to 0.88.
 That fits the user's thought: name the kick, clap and hat where the names
 are clear, and describe the rest by its physics. Brightness, noise, ring
 and low end are all in `labels.json` for every hit.
+
+## Step 6: into tactus
+
+The network and the beat tracker, in tactus's C++, one checked piece at a
+time:
+
+1. what the network hears;
+2. the network;
+3. the beat steered by its kicks;
+4. the bench.
+
+The full-library run comes after, on the GPU: its weights drop into the
+same code.
+
+### 6.1 What the network hears (`src/mel.hpp`, 2026-12-05)
+
+The network never hears audio. It sees a **log-mel spectrogram**:
+
+- every 5 ms, the last 23 ms of sound is split into 64 bands from 30 Hz to
+  16 kHz;
+- the bands are spaced as the ear spaces pitch (the **mel scale**): narrow
+  in the lows, wide in the highs;
+- each band's power is in dB.
+
+If tactus computed these numbers even slightly differently from the
+training, the network would be looking at a picture it was not taught on.
+So the first piece is the C++ that makes this picture, checked number for
+number against Python.
+
+**One recipe, two copies.** `train/frontend.py` is the Python copy, and
+from now on training uses it too. `py frontend.py check` runs both on real
+tracks:
+
+| check (three pilot tracks, 90 s each) | worst difference |
+|---|---|
+| the Python copy against librosa, the step 5 library, at 44.1 kHz | 0.0000 dB |
+| tactus's C++ against the Python copy, 44.1 kHz | 0.003 dB |
+| the same, the audio resampled to 48 kHz | 0.005 dB |
+
+What is left is the rounding of 32-bit numbers. `tests/test_mel.cpp`
+checks the C++ on its own:
+
+- a tone lands in its band;
+- it reads the same at both rates;
+- the frames do not depend on how the audio is cut into blocks;
+- it never allocates memory, so it is safe in an audio callback.
+
+**Two things live work needs that training did not:**
+
+1. **Other sample rates.** The training was at 44.1 kHz; the Clarett runs
+   at 48. The window and hop keep their length in *time*: a 1115-sample
+   window in a 2048-point FFT, a 240-sample hop.
+   - A tone's total power reads the same to 0.003 dB.
+   - Music's bands differ by 0.17 dB typically and 0.5 dB at most, most
+     in the lowest bands, where the 48 kHz FFT's bins are finer.
+   - Whether the network notices is checked in 6.2.
+2. **The level, evened out as it goes.** The training scaled each track to
+   one level using the whole track. Live, the whole track is not known in
+   advance, so the frontend follows a **running level** instead: a moving
+   average of power over 30 s, ignoring silence.
+   - Started from nothing, it lifted On Deck's quiet intro by 9 dB.
+   - So it starts at a typical track's level (-10.6 dBFS, the pilot's
+     median), counted as 10 s already heard. In a DJ set the level carries
+     over from the last track anyway. On Deck's intro is now within 3 dB of
+     the whole-track figure, and the others within 1 dB.
+   - An input much quieter than a track (the Clarett's gain set low) takes
+     a minute or two to be evened out.
+
+   The networks are retrained on this running level, so training and
+   tactus agree by construction.

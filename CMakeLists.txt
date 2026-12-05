@@ -16,7 +16,7 @@ endif()
 
 # ── the detector, as a library any program links: pure signal processing,
 #    no audio device, no files, nothing that allocates in process() ──────────
-add_library(tactus_core STATIC src/tactus.cpp src/frontend.cpp src/pll.cpp)
+add_library(tactus_core STATIC src/tactus.cpp src/frontend.cpp src/pll.cpp src/mel.cpp)
 target_include_directories(tactus_core PUBLIC src)
 target_compile_options(tactus_core PRIVATE ${TACTUS_WARNINGS})
 
@@ -74,3 +74,7 @@ add_test(NAME detector COMMAND test_detector)
 add_executable(test_realtime tests/test_realtime.cpp)
 target_link_libraries(test_realtime PRIVATE tactus_core)
 add_test(NAME realtime COMMAND test_realtime)
+# the trained network's input on its own: bands, rates, blocks, no allocation
+add_executable(test_mel tests/test_mel.cpp)
+target_link_libraries(test_mel PRIVATE tactus_core)
+add_test(NAME mel COMMAND test_mel)
