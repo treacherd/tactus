@@ -1,6 +1,6 @@
 """phase_study.py -- would an 8-bar evidence check keep tactus's beat off the "&"?
 
-    software/tactus/train/py phase_study.py [OUT] [--weights FILE] [--jobs 6] [--show NAME ...]
+    software/tactus/train/py phase_study.py [OUT] [--weights FILE] [--jobs 6] [--split] [--show NAME ...]
 
 training_notes 6.5. tactus's loop keeps the phase it locked to first, so on
 a track whose kicks fall on the "&" as often as on the beat it can sit half
@@ -19,7 +19,9 @@ votes, in turn: kicks; claps; hats (for the "&", so counted the other way);
 and BACKBEAT claps -- a clap with another two beats away and none one beat
 away, as on 2 and 4 (a clap on every "&" or every beat does not pass, nor a
 roll). Each track's network answers are kept in data/trial/net/ (by the
-weights' name), so a second run is quick.
+weights' name), so a second run is quick. --split: a table for the tracks
+split.json holds out and one for those learnt from (for a network trained
+by `detect.py --split`, whose own tracks flatter it).
 """
 
 import argparse
@@ -113,6 +115,7 @@ def main() -> None:
     ap.add_argument("out", nargs="?", default=str(HERE / "data" / "pilot"))
     ap.add_argument("--weights", default=str(BUILT_IN))
     ap.add_argument("--jobs", type=int, default=6)
+    ap.add_argument("--split", action="store_true", help="a table each for split.json's held-out and learnt tracks")
     ap.add_argument("--show", nargs="*", default=[], help="tracks (part of the name) to show window by window")
     a = ap.parse_args()
     out, weights = Path(a.out), Path(a.weights)
@@ -125,18 +128,29 @@ def main() -> None:
     with ThreadPoolExecutor(a.jobs) as ex:
         files = list(ex.map(lambda k: answers(out, k, index[k], weights, cache), keys))
     tracks = {f.stem: h for f in files if (h := hits(f)) is not None}
-    print(f"{len(tracks)} tracks in range, network {weights.name}; windows of {WINDOW // 4} bars, each bar")
-    print("| votes (kicks at 1): claps / hats on the & / backbeat claps | right | WRONG | undecided | tracks >5% wrong |")
-    print("|---|---|---|---|---|")
-    for v in VOTES:
-        r = x = n = 0
-        bad = []
-        for k, (beats, ev) in tracks.items():
-            rw, ww = windows(beats, ev, *v)
-            r, x, n = r + rw.sum(), x + ww.sum(), n + len(rw)
-            if ww.mean() > 0.05:
-                bad.append(f"{k[:24]} {ww.mean():.0%}")
-        print(f"| {v[0]} / {v[1]} / {v[2]} | {r / n:.1%} | {x / n:.2%} | {(n - r - x) / n:.1%} | {'; '.join(bad)} |")
+    groups = {"": tracks}
+    if a.split:
+        sf = out / "split.json"
+        if not sf.exists():
+            raise SystemExit(f"FATAL: no {sf}: run split.py first")
+        side = {k: v["set"] for k, v in json.loads(sf.read_text())["tracks"].items()}
+        groups = {"held out by the split": {k: h for k, h in tracks.items() if side.get(k) == "test"},
+                  "learnt from": {k: h for k, h in tracks.items() if side.get(k) == "train"}}
+    for name, group in groups.items():
+        print(f"{len(group)} tracks in range{', ' + name if name else ''}, network {weights.name}; "
+              f"windows of {WINDOW // 4} bars, each bar")
+        print("| votes (kicks at 1): claps / hats on the & / backbeat claps | right | WRONG | undecided | tracks >5% wrong |")
+        print("|---|---|---|---|---|")
+        for v in VOTES:
+            r = x = n = 0
+            bad = []
+            for k, (beats, ev) in group.items():
+                rw, ww = windows(beats, ev, *v)
+                r, x, n = r + rw.sum(), x + ww.sum(), n + len(rw)
+                if ww.mean() > 0.05:
+                    bad.append(f"{k[:24]} {ww.mean():.0%}")
+            print(f"| {v[0]} / {v[1]} / {v[2]} | {r / n:.1%} | {x / n:.2%} | {(n - r - x) / n:.1%} | {'; '.join(bad)} |")
+        print()
     for frag in a.show:
         for k, (beats, ev) in tracks.items():
             if frag in k:

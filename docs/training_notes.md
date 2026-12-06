@@ -890,8 +890,7 @@ It names kicks better than the built-in one (on the held-out releases, 94.6%
 of its kicks real against 91.8%; found the same, 89.8%). Its beat was no
 better: the same on the held-out tracks (96-97% right), worse on three
 tracks it learnt from, each of them **half a beat out**. The built-in
-network stays until the full library network is compared (below, after the
-run).
+network stays until the full library network is compared (6.6).
 
 Terms first:
 - The **phase** is where in time the beat sits. Half a beat out means
@@ -974,4 +973,103 @@ library network: open hats must stop being called claps.
 
 Questions for the ear: is Another Try's sound on the "&" a clap? Where is
 Somesan's beat?
+
+### 6.6 The library network (2026-12-06)
+
+The run 6.5 waited for: a network trained on the whole labelled library,
+compared with the built-in one. **The built-in network stays.** The library
+network names kicks more truly, but its beat is no better on tracks it never
+heard. The one track it gets wrong there is the 6.5 problem again, and the
+6.5 check would fix it. That check is the next step (the user's call).
+
+**The training.** 381 labelled tracks (the library and the pilot).
+`split.py` holds out whole releases and lead artists, so no held-out track
+shares a record or an artist with one learnt from: 308 to learn from, 73
+held out. `detect.py --split --looks 30`: the 30 ms network the built-in one
+is, 12 passes over the learn side, 31 minutes on the Mac's GPU. Then
+`export.py` writes its weights (`data/trial/detect_30ms_split.bin`; the 108-
+track network's is kept as `detect_30ms_split108.bin`).
+
+Two words the scores use:
+- **found** (recall): of the kicks the answer key has, how many the network
+  named.
+- **real** (precision): of the kicks the network named, how many the answer
+  key has. A network can raise one at the other's cost: naming every bass
+  note a kick finds all the kicks and makes few of them real.
+
+**Frame by frame, on the held-out tracks** (`detect.py`'s own score):
+kicks found 88.8%, real 96.2%; of the answer key's kicks 94.0% found;
+bassline notes called kick 1.3%. Claps found 73.2%, real 80.7%; hats 85.9%,
+79.0%; perc 21.1%, 34.2% (perc is still the weak name).
+
+**Against the built-in network, in tactus** (`steer.py --split`, the network
+steering the beat, each network in turn, 21 minutes each). The fair group is
+the library's held-out tracks: neither network learnt them (the built-in one
+learnt only the pilot).
+
+| library, held out (67 tracks) | built-in | library |
+|---|---|---|
+| beats right / on the "&" / found | 98% / 1% / 97% | 97% / 2% / 96% |
+| timing, median / 90th percentile | 5 / 16 ms | 5 / 16 ms |
+| kicks found / real (36,441) | 93.6% / 94.3% | 92.8% / **97.9%** |
+
+The other groups are not fair, and say so:
+- **The library tracks it learnt from** (283): kicks 98.2% / 97.7% against
+  95.4% / 91.2%, beats 97% against 96% right. That is what learning a track
+  does; it is not evidence.
+- **The pilot's held-out tracks** (6): kicks 88.8% / 96.8% against 98.6% /
+  99.4%. The built-in network learnt most of the pilot, so this group
+  favours it.
+
+So, on what neither had heard, the library network's kicks are more often
+real (a named kick wrong 2.1% of the time against 5.7%), at the cost of
+finding slightly fewer. Its beat is a point worse.
+
+**Where the beat point went.** Track by track, 3 of the 65 held-out tracks
+moved by more than 3 points:
+- **Your Time**: built-in 99% right; library **0% right, 99% on the "&"**.
+  It is one of 6.5's broken-kick tracks: kicks on the "&" nearly as often as
+  on the beat. The new network's first kicks tipped the loop's first lock
+  the other way, and the loop keeps its first phase (6.5).
+- **2020** 91% -> 97%, **Boom Blast** 76% -> 97%: better.
+
+Without Your Time the library network would win on beats too. With it, it
+loses, and the rule was to replace the built-in network only if it is better
+on beats AND kicks. On the tracks it learnt from the same thing shows more
+often: 6 flip towards the "&" (Hold Up, Another Try, Circuit Sensations,
+Bumblebee Dance, La Poe Le, Late Night), while many more improve (Cyberfunk
+14% -> 100%, Work On Me 0% -> 100%). A network trained on more tracks does
+not cure a bistable loop; it only tips it differently.
+
+**The 6.5 check, with the library network's hits.** 6.5 left the check
+waiting for "better clap naming". `phase_study.py` now takes `--split` and
+gives held-out and learnt tracks a table each. On the 71 held-out tracks in
+range (a window is 8 bars; "WRONG" = the check would move a right loop off):
+
+| votes, with kicks at 1 | built-in: right / WRONG | library: right / WRONG |
+|---|---|---|
+| all claps at a quarter (as now) | 82.7% / 0.91% | 82.8% / 0.26% |
+| backbeat claps x1 | 88.8% / 0.84% | 89.9% / 0.65% |
+| backbeat claps x2 | 92.2% / 1.00% | 92.5% / 0.70% |
+| backbeat claps x1 + hats on the "&" at a quarter | 89.6% / 0.80% | 90.9% / 0.40% |
+
+On held-out tracks, every wrong window of either network sits on one track:
+**Somesan, Unde e colegu**, the one where Beat This!'s grid may be the one
+that is out (6.5). With the library network it is wrong less often there
+(14-30% of its windows against 33-45%).
+
+And it would pull the flips back. With backbeat claps x2, the share of
+windows where the check finds the beat (and so would move a loop off the
+"&"): Your Time 94%, La Poe Le 93%, Another Try 91%, Late Night 67%, Hold
+Up 45%, Bumblebee Dance 39%. Circuit Sensations stays undecided (0% either
+way): the check would leave it where it locked, neither fixing nor breaking
+it. On the learn side, 6.5's worry, Circuit Sensations' open hats called
+claps, is gone, but that track was learnt: it shows the network can be
+taught the difference, not that it has learnt it in general.
+
+**What next (the user's call).** Build the check into tactus's loop
+(backbeat claps x2, the "&" needing twice the evidence and 8 hits' worth),
+then compare the two networks again with it in. The check is a change to
+how tactus follows a beat live, so it waits for a go. Somesan still needs
+the ear: where is its beat?
 
