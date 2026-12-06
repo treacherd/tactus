@@ -2,6 +2,7 @@
 // two are fused into classified events. See tactus.hpp.
 #include "tactus.hpp"
 
+
 #include "frontend.hpp"
 #include "hitnet.hpp"
 #include "mel.hpp"
@@ -33,6 +34,13 @@ OnsetPick pick_from(const Config& c) {
   p.shift = c.onset_shift;
   p.silence = c.silence;
   p.level_fall = c.level_fall;
+  return p;
+}
+
+PhaseCheckConfig phase_from(const Config& c) {
+  PhaseCheckConfig p;
+  p.beats = static_cast<double>(c.phase_bars) * c.beats_per_bar;
+  p.backbeat = c.backbeat_weight;
   return p;
 }
 
@@ -327,10 +335,15 @@ struct Detector::Impl {
   // the kicks it heard, by when each began, kept until an onset claims one
   // or they are a second old: what names an onset kick
   Ring<double, 16> net_kicks;
+  // the phase check (Config::phase_check): the network's kicks and claps as
+  // they steer, weighed once a bar
+  PhaseCheck phase;
+  long phase_checked = -1;  // the beat it last weighed on
   double newest = -1e300;  // when a hit the newest answer is about began
 
   explicit Impl(const Config& c)
-      : cfg(c), frontend(c.sample_rate, pick_from(c)), pll(pll_from(c)), sections(cfg), mel(c.sample_rate) {}
+      : cfg(c), frontend(c.sample_rate, pick_from(c)), pll(pll_from(c)), sections(cfg), mel(c.sample_rate),
+        phase(phase_from(c)) {}
 
   // samples into the network's ear, `n` of them, the same the frontend took
   void listen(const float* left, const float* right, size_t n) {
@@ -393,7 +406,11 @@ struct Detector::Impl {
     }
   }
 
-  void steer(int j, double t) { pll.update(t, j == 0 ? 1.0 : cfg.clap_weight); }
+  void steer(int j, double t) {
+    pll.update(t, j == 0 ? 1.0 : cfg.clap_weight);
+    if (j == 0) phase.kick(t);
+    else phase.clap(t);
+  }
 
   // a kick heard, for an onset to be named by; and one taken back
   void hear_kick(double t) {
@@ -551,6 +568,14 @@ struct Detector::Impl {
     }
 
     const int n = pll.tick(f.time, ticked, 8);
+    // the phase check, on each bar's first beat once the loop is sure
+    if (n > 0 && cfg.phase_check && cfg.steer == Config::Steer::Network && pll.sure()) {
+      const long b = pll.beat_index();
+      if (b != phase_checked && b % cfg.beats_per_bar == 0) {
+        phase_checked = b;
+        if (phase.wants_move(pll, f.time)) pll.shift_half();
+      }
+    }
     for (int i = 0; i < n; ++i) {
       const PllBeat& b = ticked[i];
       if (b.confidence < cfg.min_confidence) continue;

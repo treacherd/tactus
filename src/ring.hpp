@@ -18,6 +18,7 @@ class Ring {
   const T& front() const { return items_[head_]; }
   T& back() { return items_[(head_ + count_ - 1) % N]; }
   T& at(size_t i) { return items_[(head_ + i) % N]; }  // 0 the front
+  const T& at(size_t i) const { return items_[(head_ + i) % N]; }
   void pop_front() {
     head_ = (head_ + 1) % N;
     --count_;

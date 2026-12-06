@@ -1073,3 +1073,65 @@ then compare the two networks again with it in. The check is a change to
 how tactus follows a beat live, so it waits for a go. Somesan still needs
 the ear: where is its beat?
 
+
+### 6.7 The phase check, built in (2026-12-06)
+
+The user: "try that building in then and see ... how much better is it than
+the original tactus?" So the check from 6.6 is now part of tactus's beat
+loop (`src/pll.hpp`, `PhaseCheck`; `Config::phase_check`;
+`tactus file --phase-check on|off`; `tests/test_phase.cpp`, 5 checks).
+
+**What it does.** Once a bar, once the loop is sure of its tempo (`Pll::sure()`:
+its confidence, not its last onset), it looks back over the last 8 bars.
+Each kick the network heard is a vote: on the beat (within a tenth of a
+beat) or on the "&" (more than four tenths out). Each backbeat clap -- a
+clap with another two beats away and none one beat away, as on 2 and 4 --
+is two votes. If the "&" has twice the votes of the beat, and at least 8
+votes, and at least 8 kicks were heard at all, the loop moves half a beat
+(`Pll::shift_half`). The kick count was added after the first run: without
+it, the check moved loops on breakdowns, where a few claps and no kicks
+outvoted nothing.
+
+**How it scored** (`steer.py --split --phase-check on`; beats right / off,
+in-range tracks):
+
+| | held-out library (65) | learnt library (277) | pilot held out (6) | pilot learnt (23) |
+|---|---|---|---|---|
+| the original tactus (onsets) | 51% / 17% | 50% / 18% | 36% / 17% | 48% / 24% |
+| built-in network | **98% / 1%** | 96% / 1% | 97% / 1% | 98% / 1% |
+| built-in + check | 96% / 3% | 97% / 2% | 97% / 1% | 98% / 1% |
+| library network | 97% / 2% | 97% / 1% | 97% / 1% | 99% / 0% |
+| library + check | 96% / 2% | 97% / 1% | 97% / 1% | 99% / 0% |
+
+Requiring 16 kicks instead of 8 changed no total.
+
+**It trades mistakes; it does not remove them.** Track by track (5 points or
+more, either way):
+- **Put right**: Your Time 0 -> 93 (library network), Work On Me 0 -> 98 and
+  Cyberfunk 14 -> 78 (built-in), Another Try 58 -> 91, Hold Up 49 -> 81 and
+  Bumblebee Dance 29 -> 72 (library). These are 6.5's flips, as intended.
+- **Put wrong**: Somesan 100 -> 1 (built-in; 100 -> 29 library), Circuit
+  Sensations 99 -> 20 and That Look 100 -> 71 (built-in), Cerezo Time
+  100 -> 87 and Chi Kaa Chi Koo 89 -> 73 (library). On these the kicks
+  and claps really do sit on what the answer key calls the "&" for whole
+  stretches: the check is right about the evidence, and the evidence is
+  wrong. Somesan is the track whose key may itself be out (6.5).
+- The pilot: no track moved.
+
+On held-out tracks, the ones that say whether it helps on music it has not
+heard, it costs a point or two. **So it is built in but OFF by default**
+(`phase_check = false`): tactus behaves as before unless asked.
+
+**Against the original tactus**, which the user asked about: the network
+steering the beat is the step that matters -- 51% of beats right to 98%,
+the off-beat lock from 17% to 1%, the timing from 10/36 ms (median / 90th
+percentile) to 5/16 ms -- and the phase check adds nothing on top of it
+yet.
+
+**What would make it work.** The kick and the clap alone cannot tell a
+broken kick pattern on the beat from one on the "&": that is exactly where
+the flipped tracks and the wrongly moved tracks look the same. Something
+else has to decide -- the bass's own placement, the hats (6.6: hats on the
+"&" helped a little), or a longer memory, so a move needs the evidence to
+hold for 16 bars rather than 8. Each is a question of what to listen for,
+so it waits for the user's go, and Somesan still needs the ear.

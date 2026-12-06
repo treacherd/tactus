@@ -49,6 +49,8 @@ void usage() {
                "options: --state  --bpm MIN:MAX  --delay S  --tolerance S  --shift S\n"
                "         --sensitivity K  --floor F  --decay D  --steer network|onsets\n"
                "         --weights FILE (file only: the network's, export.py's .bin, not the built-in)\n"
+               "         --phase-check on|off (default off; on: the beat moves half a beat when the kicks\n"
+               "           and the claps on 2 and 4 of the last 8 bars say it is on the \"&\")\n"
                "\n"
                "file: runs the detector over IN in 256-sample blocks, as if live, and prints one\n"
                "JSON line per event (beat, onset, beat+onset); --state adds the continuous state\n"
@@ -110,6 +112,13 @@ bool parse(int argc, char** argv, int first, bool live, Options& o) {
         return false;
       }
       o.cfg.steer = v == "network" ? tactus::Config::Steer::Network : tactus::Config::Steer::Onsets;
+    } else if (a == "--phase-check" && has_value) {
+      const std::string v = argv[++i];
+      if (v != "on" && v != "off") {
+        std::fprintf(stderr, "tactus: --phase-check is on or off\n");
+        return false;
+      }
+      o.cfg.phase_check = v == "on";
     } else if (a == "--state") {
       o.with_state = true;
     } else if (a == "--bpm" && has_value) {

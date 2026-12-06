@@ -3,7 +3,7 @@ low-band onsets (docs/training_notes.md, step 6.3): the real thing, `tactus
 file --steer network|onsets`, on every done track, scored against Beat
 This!'s grid.
 
-    software/tactus/train/py steer.py [OUT] [--jobs 6] [--weights FILE] [--split] [--steers network]
+    software/tactus/train/py steer.py [OUT] [--jobs 6] [--weights FILE] [--split] [--steers network] [--phase-check on|off]
 
 For each track and steering, from 8 s after the music's first beat to its
 last:
@@ -53,7 +53,8 @@ and lead artists held out) -- for a network trained by `detect.py --split`:
 --weights FILE runs the network steering with those weights (export.py's
 .bin, `tactus file --weights`) instead of the built-in ones; --steers
 network leaves the onsets out (half the time). The report goes to
-data/trial/steer.md, or steer_<weights' name>.md with --weights.
+data/trial/steer.md, or steer_<weights' name>.md with --weights; with
+--phase-check on|off, _phaseon or _phaseoff before the .md.
 
 A track whose tempo is outside tactus's range (Config: 118-132 bpm) is
 shown, marked, and left out of its group's totals: tactus cannot follow it
@@ -86,10 +87,11 @@ WIN = 0.025          # s, a kick event on a kick
 
 
 WEIGHTS: list[str] = []   # ["--weights", FILE] for the network steering, or none
+PHASE: list[str] = []     # ["--phase-check", "on"|"off"], or tactus's default
 
 
 def events(audio: Path, steer: str) -> list[dict]:
-    extra = WEIGHTS if steer == "network" else []
+    extra = WEIGHTS + PHASE if steer == "network" else []
     r = subprocess.run([str(BIN), "file", str(audio), "--steer", steer, *extra], capture_output=True, text=True)
     if r.returncode:
         raise SystemExit(f"FATAL: tactus on {audio}: {r.stderr.strip()[:300]}")
@@ -168,13 +170,15 @@ def constant_delay(rs: list[dict], steer: str) -> float:
 
 
 def main() -> None:
-    global STEERS, WEIGHTS
+    global STEERS, WEIGHTS, PHASE
     ap = argparse.ArgumentParser()
     ap.add_argument("out", nargs="?", default=str(HERE / "data" / "pilot"))
     ap.add_argument("--jobs", type=int, default=6)
     ap.add_argument("--weights", help="the network's weights (export.py's .bin) instead of the built-in")
     ap.add_argument("--split", action="store_true", help="group by split.json (detect.py --split's held-out tracks)")
     ap.add_argument("--steers", default=",".join(STEERS), help="network,onsets or one of them")
+    ap.add_argument("--phase-check", choices=("on", "off"),
+                    help="tactus's phase check (training_notes 6.7) on or off; the report is named for it")
     a = ap.parse_args()
     STEERS = tuple(x for x in a.steers.split(",") if x)
     if not STEERS or any(x not in ("network", "onsets") for x in STEERS):
@@ -183,6 +187,8 @@ def main() -> None:
         if not Path(a.weights).exists():
             raise SystemExit(f"FATAL: no weights at {a.weights}")
         WEIGHTS = ["--weights", str(a.weights)]
+    if a.phase_check:
+        PHASE = ["--phase-check", a.phase_check]
     out = Path(a.out)
     for _ in range(5):          # the labelling run rewrites the index as it goes
         try:
@@ -215,7 +221,8 @@ def main() -> None:
 
     lines = [f"tactus's beat by what steers it ({len(rs)} tracks, {time.time() - t0:.0f} s): right / offbeat / found, "
              f"from {SKIP:.0f} s in; timing of the right beats, median and 90th percentile, ms", "",
-             f"The network: {Path(a.weights).name if a.weights else 'built in'}.", ""]
+             f"The network: {Path(a.weights).name if a.weights else 'built in'}; the phase check: "
+             f"{a.phase_check or 'as tactus has it'}.", ""]
     head = "| track | bpm | " + " | ".join(f"{s}: right / off / found | {s}: ms" for s in STEERS) + " |"
     for name, grp in groups.items():
         if not grp:
@@ -264,7 +271,8 @@ def main() -> None:
             row.append(f"**{np.mean(f):.1%} / {np.mean(rl):.1%}** of {len(f)}")
         row.append(f"**{np.mean(np.concatenate([c['ceiling'] for c in tk[STEERS[0]]])):.1%}**")
         lines += ["| " + " | ".join(row) + " |", ""]
-    name = f"steer_{Path(a.weights).stem}.md" if a.weights else "steer.md"
+    name = f"steer_{Path(a.weights).stem}" if a.weights else "steer"
+    name += f"_phase{a.phase_check}.md" if a.phase_check else ".md"
     (HERE / "data" / "trial" / name).write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
 

@@ -48,6 +48,13 @@ void Pll::update(double t, double strength) {
   update_locked();
 }
 
+void Pll::shift_half() {
+  next_ += period_ / 2;
+  have_prev_ = false;
+  streak_ = 0;
+  last_error_ = 0;
+}
+
 int Pll::tick(double now, PllBeat* out, int max) {
   int n = 0;
   while (next_ <= now) {
@@ -83,6 +90,49 @@ double Pll::mid_period() const { return 60.0 / ((c_.bpm_min + c_.bpm_max) / 2); 
 
 double Pll::clamp_period(double p) const {
   return std::clamp(p, 60.0 / c_.bpm_max, 60.0 / c_.bpm_min);
+}
+
+PhaseCheck::Weight PhaseCheck::weigh(const Pll& pll, double now) const {
+  const double period = pll.period(), from = now - c_.beats * period, ref = pll.next_beat();
+  Weight w;
+  // where in the beat a hit sits on the loop's grid, -1/2..1/2
+  // returns whether the hit sat on the beat or the "&" (and so voted)
+  auto vote = [&](double t, double votes) {
+    const double q = (t - ref) / period;
+    const double place = std::fabs(q - std::floor(q + 0.5));
+    if (place < c_.on) w.on += votes;
+    else if (place > c_.off) w.off += votes;
+    else return false;
+    return true;
+  };
+  for (size_t i = 0; i < kicks_.size(); ++i) {
+    const double t = kicks_.at(i);
+    if (t < from || t > now) continue;
+    const double on0 = w.on;
+    if (vote(t, 1.0)) {
+      w.kicks += 1;
+      if (w.on > on0) w.kicks_on += 1;
+      else w.kicks_off += 1;
+    }
+  }
+  for (size_t i = 0; i < claps_.size(); ++i) {
+    const double t = claps_.at(i);
+    if (t < from || t > now) continue;
+    bool two = false, one = false;
+    for (size_t j = 0; j < claps_.size(); ++j) {
+      if (j == i) continue;
+      const double d = std::fabs(claps_.at(j) - t) / period;
+      if (std::fabs(d - 2) < c_.near) two = true;
+      if (std::fabs(d - 1) < c_.near) one = true;
+    }
+    if (two && !one) vote(t, c_.backbeat);
+  }
+  return w;
+}
+
+bool PhaseCheck::wants_move(const Pll& pll, double now) const {
+  const Weight w = weigh(pll, now);
+  return w.kicks >= c_.kicks && w.off >= c_.ratio * w.on && w.off >= c_.min;
 }
 
 }  // namespace tactus

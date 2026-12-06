@@ -84,6 +84,10 @@ add_test(NAME realtime COMMAND test_realtime)
 add_executable(test_mel tests/test_mel.cpp)
 target_link_libraries(test_mel PRIVATE tactus_core)
 add_test(NAME mel COMMAND test_mel)
+# the phase check: a loop half a beat out on a broken kick pattern moved back; a right one never
+add_executable(test_phase tests/test_phase.cpp)
+target_link_libraries(test_phase PRIVATE tactus_core)
+add_test(NAME phase COMMAND test_phase)
 # the trained network on its own: built-in weights, a kick heard, a bad file refused, no allocation
 add_executable(test_hitnet tests/test_hitnet.cpp)
 target_link_libraries(test_hitnet PRIVATE tactus_core)

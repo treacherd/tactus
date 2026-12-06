@@ -154,6 +154,18 @@ struct Config {
   double net_gap = 0.100;      // s between two of the network's kicks (or claps)
   double net_shift = 0.0018;   // s added to the network's hit times: on the pilot its kicks
                                // came 1.8 ms before the answer key's (sd 2.4 ms)
+  // the phase check (Network only; pll.hpp, PhaseCheck; training_notes
+  // 6.7): once a bar, the last phase_bars bars' kicks (a vote each) and
+  // backbeat claps (backbeat_weight votes: a clap with another two beats
+  // away and none one beat away) weighed on the beat against the "&"; on
+  // twice the evidence, and 8 votes, the beat moves half a beat. It undoes a
+  // loop that locked half a beat out on a broken kick pattern. OFF by
+  // default (2026-12-06): on the held-out library it put the four flipped
+  // tracks right and moved as many right ones wrong -- 98% of beats right
+  // without it, 96% with it
+  bool phase_check = false;
+  int phase_bars = 8;
+  float backbeat_weight = 2.0f;
   uint8_t pll_bands = Low;     // Onsets: which bands' onsets steer the beat
   float min_steer = 0.15f;     // ...and how strong one must be to
 
