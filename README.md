@@ -36,9 +36,8 @@ This builds:
 - `libtactus_core.a`, the library a program links. Plain C++17, and nothing
   else.
 - `tactus`, the command. For live input and MP3/FLAC files it uses
-  miniaudio, the copy already vendored in
-  `software/precession/app/third_party/` (`TACTUS_MINIAUDIO_DIR`). Nothing is
-  installed. Without miniaudio it reads WAV files only.
+  miniaudio, the copy vendored in `third_party/` (`TACTUS_MINIAUDIO_DIR`).
+  Nothing is installed. Without miniaudio it reads WAV files only.
 
 It builds on the Mac with Apple clang. MSVC on the laptop is not yet tried.
 

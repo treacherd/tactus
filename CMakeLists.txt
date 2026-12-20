@@ -28,9 +28,9 @@ endif()
 
 # ── audio in for the command: files, and a live input device. A program
 #    that links tactus brings its own audio and needs none of this. Through
-#    miniaudio when it is there -- precession's vendored copy, so nothing is
-#    duplicated or installed; without it, WAV files only and no live input ───
-set(TACTUS_MINIAUDIO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../precession/app/third_party/miniaudio-0.11.21"
+#    miniaudio when it is there -- the copy in third_party/ (README there);
+#    without it, WAV files only and no live input ───
+set(TACTUS_MINIAUDIO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/miniaudio-0.11.21"
     CACHE PATH "the folder holding miniaudio.h")
 add_library(tactus_io STATIC src/wav.cpp src/io.cpp)
 target_include_directories(tactus_io PUBLIC src)
