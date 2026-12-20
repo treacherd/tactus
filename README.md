@@ -1,33 +1,64 @@
 # tactus
 
-A live beat and onset detector, in C++, for anything to build in: the
-lights, the visuals, precession. From any audio it tells you, as it
-happens:
+A real-time beat and drum-hit detector for electronic music, written in C++17,
+with a small neural network trained for it and running inside it.
 
-- **beat**: the beat, with nothing hitting on it. A breakdown, or a
-  breakbeat's empty beat.
-- **onset**: something hit, off the beat.
-- **beat+onset**: both, usually the kick on the beat.
-- **neither**: no event.
+Give it live audio (or a file) and, 40 ms after each moment, it reports what
+happened: a **beat**, a **hit** off the beat, or **both** (usually the kick on
+the beat), with what the hit was (kick, clap/snare, hat, open hat, perc), how
+loud each frequency band got, and where it sits in the bar and the phrase.
+It also keeps a continuous state (tempo, phase through the beat, band
+levels) for anything that wants a held value rather than a trigger. It is
+built to be linked into other programs: lighting, visuals, and a DJ library
+tool, [crate](https://github.com/treacherd/crate), which uses it to measure
+each track's tempo.
 
-It also keeps a continuous **state** (tempo, phase through the beat, each
-band's level) for things that want a held value rather than a trigger.
+## Highlights
 
-Above them, the **sections** (2026-12-04, plan.md "Sections"): each beat
-carries its bar, and marks for what starts on it -- a bar, a phrase (8
-bars), a breakdown (the kick out a whole bar), a build, a drop (the kick
-back, which becomes "1"). The state carries the section and an intensity,
-0 to 1.
+- **Real-time safe.** `process()` runs on the audio thread and never
+  allocates memory, takes a lock or waits. A test checks this.
+- **A trained network, end to end.** A convolutional network (3 layers, 16/32/32 filters)
+  names drum hits from a log-mel spectrogram every 5 ms. The whole path is
+  here: labels made automatically from a music library with pretrained
+  research models (Demucs to separate the drums, Beat This! for the beat
+  grid, ADTOF to cross-check), training in PyTorch on the Mac's GPU, export
+  to plain C++, and a check that the C++ gives the same answers as PyTorch
+  (largest difference 0.00007). It costs about 5% of one CPU core.
+- **Measured, not assumed.** Every claim is scored against an answer key on
+  tracks the network never heard: whole releases and artists are held out,
+  and earlier results were cross-validated.
 
-The design, the reasoning and what comes next are in
-**[docs/plan.md](docs/plan.md)**.
+| on held-out tracks | result |
+|---|---|
+| beat placed correctly (network steering the beat) | 98% of the time, 1% on the offbeat (was 48% / 15% before the network) |
+| kicks found | 93% |
+| kicks named that were real kicks | 88% |
+| beat timing against the grid | within 4 ms (median) |
+
+- **Tested.** Unit tests (`ctest`) for the detector, the real-time
+  guarantees, the network's input and the network itself, plus a bench: a
+  synthetic, fully labelled DJ-set excerpt (intro, groove, breakdown, drop,
+  breakbeat, with tempo ramps) scored section by section.
+
+## How it was made
+
+I specified, designed, reviewed and tested tactus; the code was written
+with Claude Code (AI-assisted development). The reasoning is kept like a
+lab notebook: [docs/plan.md](docs/plan.md) records each design decision and
+why, and [docs/training_notes.md](docs/training_notes.md) records the
+network's training step by step, including what didn't work. The commit
+history shows the work in order.
+
+tactus is one part of a larger set of home music projects (trekk): a
+sequencer (precession), a visuals and lighting program (scenelab), and crate.
+This repository is a standalone copy of it.
 
 ## Build
 
 ```
-cmake -S tactus -B software/tactus/build -DCMAKE_BUILD_TYPE=Release
-cmake --build software/tactus/build
-ctest --test-dir software/tactus/build        # the detector on a groove; process() never allocates;
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build                        # the detector on a groove; process() never allocates;
                                               # the network's input and the network on their own
 ```
 
@@ -39,7 +70,7 @@ This builds:
   miniaudio, the copy vendored in `third_party/` (`TACTUS_MINIAUDIO_DIR`).
   Nothing is installed. Without miniaudio it reads WAV files only.
 
-It builds on the Mac with Apple clang. MSVC on the laptop is not yet tried.
+It builds on the Mac with Apple clang. Windows (MSVC) is not yet tried.
 
 ## In a program
 
@@ -65,13 +96,13 @@ out on the next call, in order. Pass `right = nullptr` for mono. Read
 ## Run
 
 ```
-software/tactus/build/tactus file some.wav            # events, one JSON line each (WAV, MP3, FLAC)
-software/tactus/build/tactus file some.wav --state    # + the state every 10 ms
-software/tactus/build/tactus live --list              # input devices
-software/tactus/build/tactus live --device clarett --channels 1,2 [--state]
-software/tactus/build/tactus live --from some.wav     # a file in real time, through the live path
-software/tactus/build/tactus mel some.wav out.f32     # the trained network's input, 64 bands every 5 ms
-software/tactus/build/tactus net some.wav out.f32     # its answers every frame (kick, clap, hat, perc)
+build/tactus file some.wav            # events, one JSON line each (WAV, MP3, FLAC)
+build/tactus file some.wav --state    # + the state every 10 ms
+build/tactus live --list              # input devices
+build/tactus live --device clarett --channels 1,2 [--state]
+build/tactus live --from some.wav     # a file in real time, through the live path
+build/tactus mel some.wav out.f32     # the trained network's input, 64 bands every 5 ms
+build/tactus net some.wav out.f32     # its answers every frame (kick, clap, hat, perc)
 ```
 
 `live` runs the detector on the audio thread, exactly as a program would.
@@ -117,8 +148,8 @@ costs about 5% of a core.
 ## The bench
 
 ```
-.venv/bin/python software/tactus/bench/synth.py                       # writes software/tactus/bench/out/set.wav + set.json
-.venv/bin/python software/tactus/bench/score.py software/tactus/bench/out/set.wav [-- tactus options]
+python3 bench/synth.py                       # writes bench/out/set.wav + set.json (needs numpy)
+python3 bench/score.py bench/out/set.wav [-- tactus options]
 ```
 
 `synth.py` makes a labelled synthetic DJ-set excerpt. It has five sections,
@@ -155,4 +186,7 @@ tests/            test_detector (a groove), test_realtime (no allocation, buffer
                   test_mel, test_hitnet (the network's input and the network on their own)
 bench/            synth.py, score.py; out/ is gitignored
 docs/plan.md      the design, the questions it answers, the phases
+docs/training_notes.md  the network's training, step by step, as it happened
+train/            the training pipeline (Python): labelling, training, export to C++
+third_party/      miniaudio, vendored
 ```
